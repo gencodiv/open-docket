@@ -1,4 +1,19 @@
-# Open Docket
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/open-docket-header-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/open-docket-header-light.svg">
+    <img alt="Open Docket — Deterministic procurement CLI in Go for offline B2B RFQ landed-cost comparison with pack rounding, MOQ, and explicit FX" src="assets/open-docket-header-light.svg" width="800">
+  </picture>
+</div>
+
+<p align="center">
+  <a href="#install">Install</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#input-formats">Input formats</a> ·
+  <a href="#how-it-computes">How it computes</a> ·
+  <a href="#exact-arithmetic">Exact arithmetic</a> ·
+  <a href="RESEARCH.md">Research</a>
+</p>
 
 **Offline B2B RFQ comparison CLI.** Given a request for quotation and a set of
 supplier quotes, `open-docket` ranks the quotes by *landed cost* in a single
@@ -44,38 +59,42 @@ sources and design decisions behind each rule.
 Requires Go 1.22+.
 
 ```bash
-# Once merged to main, install the latest release:
+# Install directly from the default branch:
+go install github.com/gencodiv/open-docket/cmd/open-docket@main
+
+# Or install the latest tagged release once published:
 go install github.com/gencodiv/open-docket/cmd/open-docket@latest
 
-# Before merge, build the candidate from the pull request branch:
+# Or build from a local checkout:
 git clone https://github.com/gencodiv/open-docket.git
 cd open-docket
-git checkout feat/quoteweave-cli
 go install ./cmd/open-docket
 
 # Or pin one exact commit by its full SHA:
 go install github.com/gencodiv/open-docket/cmd/open-docket@<full-commit-sha>
 ```
 
-`@latest` resolves to the newest tagged release on the default branch, so it
-only works after the pull request merges to `main`; before that it installs
-the bare baseline rather than the candidate. Go rejects `@<branch>` when the
-branch name contains a slash: `@feat/quoteweave-cli` fails with
-`disallowed version string`. Use a full commit SHA, or check out the branch and
-build from source, instead.
+`@latest` resolves to the newest tagged release on the default branch (`@main`
+tracks the merged `main` branch directly). Go rejects `@<branch>` when a
+branch name contains a slash, so use `@main`, a full commit SHA, or a local
+checkout when building from source.
 
 ## Quick start
 
-Generate a synthetic worked example and compare it:
+Generate the synthetic worked example and compare the quotes in verbose mode:
 
 ```bash
 open-docket example --dir ./demo
-open-docket compare --rfq demo/rfq.yaml --quotes demo/quotes.yaml --rates demo/rates.yaml
+open-docket compare --rfq demo/rfq.yaml --quotes demo/quotes.yaml --rates demo/rates.yaml --verbose
 ```
 
-Output:
+<p align="center">
+  <img src="assets/open-docket-cli.png" alt="Terminal capture of open-docket example and open-docket compare --verbose ranking VoltWorks GmbH first at 18796.32 USD landed cost ahead of AmpNova Texas (18837.50 USD) and NovaCell Shenzhen (24598.50 USD due to MOQ over-buy)" width="820">
+</p>
 
-```
+Summary table output (default without `--verbose`):
+
+```text
 RFQ RFQ-2024-001 — 48V Li-ion rack battery system
 Base currency: USD   (rates snapshot: 2024-05-01)
 
@@ -244,7 +263,8 @@ trailing zeros trimmed, so `18837.50` appears as `18837.5` in JSON and as
 ## Repository layout
 
 ```
-cmd/open-docket/      CLI entry point and command dispatch
+assets/              brand vector marks, light/dark headers, and CLI capture
+cmd/open-docket/     CLI entry point and command dispatch
 internal/
   money/             exact decimal arithmetic
   rates/             USD-anchored exchange-rate table
