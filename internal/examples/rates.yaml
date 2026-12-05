@@ -1,7 +1,7 @@
 # Synthetic exchange-rate snapshot used by the worked example.
 # Rates are the value of one unit of each currency in USD (1 EUR = 1.08 USD).
 # These are illustrative and must be replaced with the rates that apply to a
-# real deal. quoteweave never fetches live rates.
+# real deal. open-docket never fetches live rates.
 date: "2024-05-01"
 rates:
   USD: "1.0"

@@ -4,9 +4,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/gencodiv/quoteweave/internal/calc"
-	"github.com/gencodiv/quoteweave/internal/model"
-	"github.com/gencodiv/quoteweave/internal/rates"
+	"github.com/gencodiv/open-docket/internal/calc"
+	"github.com/gencodiv/open-docket/internal/model"
+	"github.com/gencodiv/open-docket/internal/rates"
 )
 
 // TestExamplePipeline runs the committed example YAML files end to end and

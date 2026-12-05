@@ -1,7 +1,7 @@
-# quoteweave
+# Open Docket
 
 **Offline B2B RFQ comparison CLI.** Given a request for quotation and a set of
-supplier quotes, `quoteweave` ranks the quotes by *landed cost* in a single
+supplier quotes, `open-docket` ranks the quotes by *landed cost* in a single
 base currency — taking **pack size**, **MOQ**, **freight**, and **explicit
 per-quote currency** into account.
 
@@ -17,7 +17,7 @@ opaque and easy to get wrong. The classic trap: a supplier with the cheapest
 *unit price* wins, even though a high minimum order quantity forces you to buy
 far more than you need, and freight isn't on the same basis as the price.
 
-`quoteweave` makes the comparison reproducible. Every number in its output is
+`open-docket` makes the comparison reproducible. Every number in its output is
 derived from explicit inputs with documented rules, so a reviewer can trace a
 ranking back to the source files. See [RESEARCH.md](RESEARCH.md) for the
 sources and design decisions behind each rule.
@@ -45,16 +45,16 @@ Requires Go 1.22+.
 
 ```bash
 # Once merged to main, install the latest release:
-go install github.com/gencodiv/quoteweave/cmd/quoteweave@latest
+go install github.com/gencodiv/open-docket/cmd/open-docket@latest
 
 # Before merge, build the candidate from the pull request branch:
-git clone https://github.com/gencodiv/quoteweave.git
-cd quoteweave
+git clone https://github.com/gencodiv/open-docket.git
+cd open-docket
 git checkout feat/quoteweave-cli
-go install ./cmd/quoteweave
+go install ./cmd/open-docket
 
 # Or pin one exact commit by its full SHA:
-go install github.com/gencodiv/quoteweave/cmd/quoteweave@<full-commit-sha>
+go install github.com/gencodiv/open-docket/cmd/open-docket@<full-commit-sha>
 ```
 
 `@latest` resolves to the newest tagged release on the default branch, so it
@@ -69,8 +69,8 @@ build from source, instead.
 Generate a synthetic worked example and compare it:
 
 ```bash
-quoteweave example --dir ./demo
-quoteweave compare --rfq demo/rfq.yaml --quotes demo/quotes.yaml --rates demo/rates.yaml
+open-docket example --dir ./demo
+open-docket compare --rfq demo/rfq.yaml --quotes demo/quotes.yaml --rates demo/rates.yaml
 ```
 
 Output:
@@ -155,10 +155,10 @@ rates:            # value of ONE unit of each currency, in USD
   CNY: "0.138"
 ```
 
-The built-in snapshot is **illustrative** (see `quoteweave rates`) and is meant
+The built-in snapshot is **illustrative** (see `open-docket rates`) and is meant
 to be replaced with the rates that apply to your deal. Pass your own with
 `--rates rates.yaml`; entries override or extend the built-in table. If a
-quote uses a currency with no known rate, `quoteweave` fails with a clear
+quote uses a currency with no known rate, `open-docket` fails with a clear
 message rather than silently guessing.
 
 ## How it computes
@@ -194,10 +194,10 @@ Flags:
 ## Command reference
 
 ```text
-quoteweave compare --rfq <rfq.yaml> --quotes <quotes.yaml> [flags]
-quoteweave example [--dir <dir>]
-quoteweave rates
-quoteweave version
+open-docket compare --rfq <rfq.yaml> --quotes <quotes.yaml> [flags]
+open-docket example [--dir <dir>]
+open-docket rates
+open-docket version
 ```
 
 `example` writes `rfq.yaml`, `quotes.yaml` and `rates.yaml` into the target
@@ -220,13 +220,13 @@ directory (the Quick start's `./demo` is new), or remove the old files first.
 ### JSON output
 
 ```bash
-quoteweave compare --rfq demo/rfq.yaml --quotes demo/quotes.yaml --format json
+open-docket compare --rfq demo/rfq.yaml --quotes demo/quotes.yaml --format json
 ```
 
 ### Verbose table
 
 ```bash
-quoteweave compare --rfq demo/rfq.yaml --quotes demo/quotes.yaml --verbose
+open-docket compare --rfq demo/rfq.yaml --quotes demo/quotes.yaml --verbose
 ```
 
 ## Exact arithmetic
@@ -244,7 +244,7 @@ trailing zeros trimmed, so `18837.50` appears as `18837.5` in JSON and as
 ## Repository layout
 
 ```
-cmd/quoteweave/      CLI entry point and command dispatch
+cmd/open-docket/      CLI entry point and command dispatch
 internal/
   money/             exact decimal arithmetic
   rates/             USD-anchored exchange-rate table
@@ -261,7 +261,7 @@ RESEARCH.md          sources and design implications
 ```bash
 make test      # go test ./...
 make vet       # go vet ./...
-make build     # go build -o bin/quoteweave ./cmd/quoteweave
+make build     # go build -o bin/open-docket ./cmd/open-docket
 ```
 
 ## License

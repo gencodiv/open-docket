@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/gencodiv/quoteweave/internal/calc"
+	"github.com/gencodiv/open-docket/internal/calc"
 )
 
 const moneyDecimals = 2

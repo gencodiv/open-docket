@@ -17,9 +17,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/gencodiv/quoteweave/internal/model"
-	"github.com/gencodiv/quoteweave/internal/money"
-	"github.com/gencodiv/quoteweave/internal/rates"
+	"github.com/gencodiv/open-docket/internal/model"
+	"github.com/gencodiv/open-docket/internal/money"
+	"github.com/gencodiv/open-docket/internal/rates"
 )
 
 // Flag values attached to items and quotes.

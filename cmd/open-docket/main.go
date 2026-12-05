@@ -1,4 +1,4 @@
-// Command quoteweave is an offline B2B RFQ comparison CLI.
+// Command open-docket is an offline B2B RFQ comparison CLI.
 //
 // It reads a buyer's request for quotation and a set of supplier quotes, then
 // ranks the quotes by landed cost in a single base currency, taking pack size,
@@ -13,22 +13,22 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/gencodiv/quoteweave/internal/calc"
-	"github.com/gencodiv/quoteweave/internal/examples"
-	"github.com/gencodiv/quoteweave/internal/model"
-	"github.com/gencodiv/quoteweave/internal/rates"
-	"github.com/gencodiv/quoteweave/internal/render"
+	"github.com/gencodiv/open-docket/internal/calc"
+	"github.com/gencodiv/open-docket/internal/examples"
+	"github.com/gencodiv/open-docket/internal/model"
+	"github.com/gencodiv/open-docket/internal/rates"
+	"github.com/gencodiv/open-docket/internal/render"
 )
 
 const version = "0.1.0"
 
-const usageText = `quoteweave — offline B2B RFQ comparison
+const usageText = `open-docket — offline B2B RFQ comparison
 
 Usage:
-  quoteweave compare --rfq <rfq.yaml> --quotes <quotes.yaml> [flags]
-  quoteweave example [--dir <dir>]
-  quoteweave rates
-  quoteweave version
+  open-docket compare --rfq <rfq.yaml> --quotes <quotes.yaml> [flags]
+  open-docket example [--dir <dir>]
+  open-docket rates
+  open-docket version
 
 Commands:
   compare   Rank supplier quotes by landed cost (packs, MOQ, freight, currency).
@@ -44,12 +44,12 @@ compare flags:
   --format    Output format: table (default), json, or csv.
   --verbose   Show a per-item breakdown in table output.
 
-Run "quoteweave compare --help" for full flag help.
+Run "open-docket compare --help" for full flag help.
 `
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
-		fmt.Fprintf(os.Stderr, "quoteweave: %v\n", err)
+		fmt.Fprintf(os.Stderr, "open-docket: %v\n", err)
 		os.Exit(2)
 	}
 }
@@ -67,7 +67,7 @@ func run(args []string) error {
 	case "rates":
 		return runRates()
 	case "version", "--version", "-v":
-		fmt.Printf("quoteweave %s\n", version)
+		fmt.Printf("open-docket %s\n", version)
 		return nil
 	case "help", "--help", "-h":
 		fmt.Print(usageText)
@@ -218,7 +218,7 @@ func writeExampleFiles(dir string, files []exampleFile) error {
 		created = append(created, path)
 		fmt.Printf("wrote %s\n", path)
 	}
-	fmt.Println("\nNow run: quoteweave compare --rfq rfq.yaml --quotes quotes.yaml --rates rates.yaml")
+	fmt.Println("\nNow run: open-docket compare --rfq rfq.yaml --quotes quotes.yaml --rates rates.yaml")
 	return nil
 }
 

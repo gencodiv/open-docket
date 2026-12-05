@@ -3,7 +3,7 @@ package rates
 import (
 	"testing"
 
-	"github.com/gencodiv/quoteweave/internal/money"
+	"github.com/gencodiv/open-docket/internal/money"
 )
 
 func TestConvert(t *testing.T) {

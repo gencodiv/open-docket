@@ -11,8 +11,8 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/gencodiv/quoteweave/internal/money"
-	"github.com/gencodiv/quoteweave/internal/rates"
+	"github.com/gencodiv/open-docket/internal/money"
+	"github.com/gencodiv/open-docket/internal/rates"
 )
 
 // RFQ is the buyer's request for quotation.

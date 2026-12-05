@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gencodiv/quoteweave/internal/rates"
+	"github.com/gencodiv/open-docket/internal/rates"
 )
 
 func TestLoadExampleFiles(t *testing.T) {

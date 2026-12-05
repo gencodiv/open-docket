@@ -1,4 +1,4 @@
-module github.com/gencodiv/quoteweave
+module github.com/gencodiv/open-docket
 
 go 1.22
 

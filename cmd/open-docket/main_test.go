@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gencodiv/quoteweave/internal/examples"
+	"github.com/gencodiv/open-docket/internal/examples"
 )
 
 // captureStdout runs fn with os.Stdout redirected to a pipe and returns the

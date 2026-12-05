@@ -10,7 +10,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/gencodiv/quoteweave/internal/money"
+	"github.com/gencodiv/open-docket/internal/money"
 )
 
 // Table is a dated exchange-rate snapshot.
@@ -19,7 +19,7 @@ type Table struct {
 	Rates map[string]money.Amount
 }
 
-// Builtin returns the illustrative offline snapshot shipped with quoteweave.
+// Builtin returns the illustrative offline snapshot shipped with open-docket.
 //
 // These are synthetic reference values for demonstration and tests, NOT live
 // market data. Real quotations must supply a --rates file with the rates that

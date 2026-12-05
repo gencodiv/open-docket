@@ -1,7 +1,7 @@
 .PHONY: build test vet fmt install clean
 
 build:
-	go build -o bin/quoteweave ./cmd/quoteweave
+	go build -o bin/open-docket ./cmd/open-docket
 
 test:
 	go test ./...
@@ -13,7 +13,7 @@ fmt:
 	gofmt -w .
 
 install:
-	go install ./cmd/quoteweave
+	go install ./cmd/open-docket
 
 clean:
 	rm -rf bin

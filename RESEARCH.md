@@ -1,7 +1,7 @@
 # Research: RFQ comparison, landed cost, and currency handling
 
 This document records the primary sources and similar projects consulted while
-designing `quoteweave`, with the design implications each one carried. It is a
+designing `open-docket`, with the design implications each one carried. It is a
 deliberate record of *why* the tool works the way it does, so a reviewer can
 trace every rule back to a source rather than to an arbitrary choice.
 
@@ -30,7 +30,7 @@ trace every rule back to a source rather than to an arbitrary choice.
   gather requirements → create → post → evaluate (compare prices) → contract.
   <https://www.asurams.edu/fiscal-affairs/purchasing/20240726%20ASU%20RFX%20Selection%20Guide%20Final.pdf>
   — *Design implication:* evaluation is a discrete step after collection, so
-  `quoteweave` is a pure "evaluate" command with no procurement workflow built
+  `open-docket` is a pure "evaluate" command with no procurement workflow built
   in.
 
 ### Freight terms (Incoterms)
@@ -61,7 +61,7 @@ trace every rule back to a source rather than to an arbitrary choice.
   <https://ddpchain.com/landed-cost-calculation/>
   — *Design implication:* landed cost = product cost + freight + duty + other
   direct import costs, and MOQ changes landed cost because fixed costs spread
-  differently across order size. `quoteweave` computes landed cost as
+  differently across order size. `open-docket` computes landed cost as
   `Σ(order quantity × unit price) + freight`, all normalised to one currency,
   and surfaces MOQ over-buy as a flag rather than hiding it.
 
@@ -76,12 +76,12 @@ trace every rule back to a source rather than to an arbitrary choice.
   <https://best-sourcing-agent.com/resources/how-to-calculate-landed-cost-from-china/>
   — *Design implication:* fixed per-order costs make low-quantity test orders
   look expensive per unit; the best quantity is not always the largest.
-  `quoteweave` reports per-order totals so a buyer can see the cash commitment,
+  `open-docket` reports per-order totals so a buyer can see the cash commitment,
   not just a normalised per-unit figure.
 
 ## Similar projects
 
-| Project | What it does | How quoteweave differs |
+| Project | What it does | How open-docket differs |
 | --- | --- | --- |
 | [yigitcan-ozturk/rfqdiff](https://github.com/yigitcan-ozturk/rfqdiff) (Python, MIT) | Deterministic commercial quote comparison (price, lead time, payment terms) with explicit weights; deliberately does **not** handle FX ("mixed currencies must be normalized first"). | Handles multi-currency in one step, adds packs, MOQ and freight, and targets the landed-cost comparison rather than a weighted score. |
 | [Dixon-O/which-bid](https://github.com/Dixon-O/which-bid) (Python) | LLM-based extraction and scoring of PDF quotes against user criteria. | Fully offline and deterministic; no LLM or network at runtime. |
@@ -93,7 +93,7 @@ trace every rule back to a source rather than to an arbitrary choice.
 
 1. **Compare landed cost, not unit price.** A cheap cell with a 500-unit MOQ
    can cost more landed than a pricier cell you can order at your actual
-   quantity. → `quoteweave` ranks by landed cost in a single base currency.
+   quantity. → `open-docket` ranks by landed cost in a single base currency.
 2. **MOQ and pack size change the order, so show them.** Order quantity =
    `max(requested, MOQ)` rounded **up** to a multiple of the pack size, with
    `moq-up` and `pack-up` flags when the supplier forces you to buy more than

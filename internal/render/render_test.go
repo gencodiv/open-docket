@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gencodiv/quoteweave/internal/calc"
-	"github.com/gencodiv/quoteweave/internal/money"
+	"github.com/gencodiv/open-docket/internal/calc"
+	"github.com/gencodiv/open-docket/internal/money"
 )
 
 func TestTableSummary(t *testing.T) {

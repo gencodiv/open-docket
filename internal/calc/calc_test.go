@@ -4,8 +4,8 @@ import (
 	"math"
 	"testing"
 
-	"github.com/gencodiv/quoteweave/internal/model"
-	"github.com/gencodiv/quoteweave/internal/rates"
+	"github.com/gencodiv/open-docket/internal/model"
+	"github.com/gencodiv/open-docket/internal/rates"
 )
 
 // testRFQ mirrors examples/rfq.yaml.
