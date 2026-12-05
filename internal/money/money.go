@@ -6,6 +6,16 @@
 // decimal string form ("142.50", "142", "142.5") and every addition,
 // multiplication and currency conversion stays exact until a value is rounded
 // for display.
+//
+// Parse accepts a strict decimal grammar and nothing else:
+//
+//	amount = digits [ "." digits ]
+//	digits = "0"..."9" { "0"..."9" }
+//
+// Fraction bars ("1/3"), exponent notation ("1e3"), radix prefixes
+// ("0x10", "0o10", "0b101"), digit separators ("1_000") and signs ("+1",
+// "-1") are all rejected, as are values with no integer or no fractional
+// digits (".5", "5.").
 package money
 
 import (
@@ -28,20 +38,51 @@ func (a Amount) rat() *big.Rat {
 }
 
 // Parse parses a decimal string such as "142.50", "142" or "142.5".
-// The value must be non-negative: prices, freight and rates never go below zero.
+//
+// The accepted grammar is strict and documented: one or more decimal digits,
+// optionally followed by a dot and one or more decimal digits. Fraction bars,
+// exponent notation, radix prefixes, digit separators and signs are rejected,
+// and the value must be non-negative.
 func Parse(s string) (Amount, error) {
 	s = strings.TrimSpace(s)
 	if s == "" {
 		return Amount{}, fmt.Errorf("empty amount")
 	}
+	if !validDecimal(s) {
+		return Amount{}, fmt.Errorf("invalid amount %q (want a non-negative decimal like \"142.50\")", s)
+	}
 	r, ok := new(big.Rat).SetString(s)
 	if !ok {
 		return Amount{}, fmt.Errorf("invalid amount %q", s)
 	}
-	if r.Sign() < 0 {
-		return Amount{}, fmt.Errorf("amount must be non-negative, got %q", s)
-	}
 	return Amount{r: r}, nil
+}
+
+// validDecimal reports whether s matches the documented decimal grammar:
+// one or more digits, optionally followed by a dot and one or more digits.
+func validDecimal(s string) bool {
+	i := 0
+	digits := 0
+	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+		i++
+		digits++
+	}
+	if digits == 0 {
+		return false // must start with at least one digit
+	}
+	if i == len(s) {
+		return true // integer
+	}
+	if s[i] != '.' {
+		return false
+	}
+	i++ // skip the dot
+	frac := 0
+	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+		i++
+		frac++
+	}
+	return frac > 0 && i == len(s) // dot must be followed by at least one digit
 }
 
 // Zero returns the amount 0.

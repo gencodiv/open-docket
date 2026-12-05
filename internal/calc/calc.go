@@ -12,6 +12,8 @@
 package calc
 
 import (
+	"fmt"
+	"math"
 	"sort"
 	"strings"
 
@@ -153,7 +155,7 @@ func computeQuote(rfq *model.RFQ, q model.Quote, base string, rt *rates.Table) (
 	for _, ritem := range rfq.Items {
 		qi, ok := bySKU[ritem.SKU]
 		seen[ritem.SKU] = true
-		ir := ItemResult{SKU: ritem.SKU, Requested: ritem.Quantity}
+		ir := ItemResult{SKU: ritem.SKU, Requested: int64(ritem.Quantity)}
 
 		if !ok {
 			ir.Missing = true
@@ -164,11 +166,11 @@ func computeQuote(rfq *model.RFQ, q model.Quote, base string, rt *rates.Table) (
 			continue
 		}
 
-		ir.MOQ = qi.MOQ
+		ir.MOQ = int64(qi.MOQ)
 		if ir.MOQ < 1 {
 			ir.MOQ = 1
 		}
-		ir.Pack = qi.Pack
+		ir.Pack = int64(qi.Pack)
 		if ir.Pack < 1 {
 			ir.Pack = 1
 		}
@@ -178,8 +180,13 @@ func computeQuote(rfq *model.RFQ, q model.Quote, base string, rt *rates.Table) (
 			effective = ir.MOQ
 		}
 
-		// Round up to a whole multiple of pack size.
-		ir.OrderQty = ((effective + ir.Pack - 1) / ir.Pack) * ir.Pack
+		// Round up to a whole multiple of pack size without overflowing, and
+		// reject a result that cannot be represented as an int64.
+		orderQty, err := roundUpToPack(effective, ir.Pack)
+		if err != nil {
+			return QuoteResult{}, fmt.Errorf("%s sku %q: %w", q.Supplier, ritem.SKU, err)
+		}
+		ir.OrderQty = orderQty
 
 		unit, err := money.Parse(qi.UnitPrice)
 		if err != nil {
@@ -232,6 +239,24 @@ func computeQuote(rfq *model.RFQ, q model.Quote, base string, rt *rates.Table) (
 
 func errNoRate(ccy string) error {
 	return &MissingRateError{Currency: ccy}
+}
+
+// roundUpToPack rounds effective up to the next multiple of pack and reports
+// an error when the result cannot be represented as an int64.
+//
+// The ceiling is computed as effective/pack (plus one when there is a
+// remainder) instead of the overflow-prone (effective + pack - 1), and the
+// final multiplication is checked so an unrepresentable order quantity is
+// rejected rather than wrapped to a negative value. pack must be >= 1.
+func roundUpToPack(effective, pack int64) (int64, error) {
+	q := effective / pack
+	if effective%pack != 0 {
+		q++
+	}
+	if q > math.MaxInt64/pack {
+		return 0, fmt.Errorf("order quantity for %d units at pack %d overflows int64", effective, pack)
+	}
+	return q * pack, nil
 }
 
 // MissingRateError is returned when a needed currency has no known rate.

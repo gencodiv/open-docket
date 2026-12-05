@@ -1,6 +1,7 @@
 package calc
 
 import (
+	"math"
 	"testing"
 
 	"github.com/gencodiv/quoteweave/internal/model"
@@ -202,6 +203,90 @@ func TestUnknownCurrencyErrors(t *testing.T) {
 	}
 	if _, err := Compare(testRFQ(), quotes, rates.Builtin()); err == nil {
 		t.Error("expected error for unknown currency")
+	}
+}
+
+func TestRoundUpToPack(t *testing.T) {
+	cases := []struct {
+		effective, pack int64
+		want            int64
+		wantErr         bool
+	}{
+		{320, 4, 320, false},
+		{321, 4, 324, false},
+		{500, 4, 500, false},
+		{1, 1, 1, false},
+		{0, 1, 0, false},
+		{math.MaxInt64, 1, math.MaxInt64, false},                 // max quantity, pack 1 stays representable
+		{math.MaxInt64 - 1, 2, math.MaxInt64 - 1, false},         // even, already a multiple of 2
+		{math.MaxInt64 - 1, math.MaxInt64, math.MaxInt64, false}, // ceil to one pack
+		{math.MaxInt64, 2, 0, true},                              // would need MaxInt64 + 1
+		{math.MaxInt64, 3, 0, true},                              // would need a value above MaxInt64
+	}
+	for _, c := range cases {
+		got, err := roundUpToPack(c.effective, c.pack)
+		if c.wantErr {
+			if err == nil {
+				t.Errorf("roundUpToPack(%d, %d) expected error, got %d", c.effective, c.pack, got)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("roundUpToPack(%d, %d): %v", c.effective, c.pack, err)
+			continue
+		}
+		if got != c.want {
+			t.Errorf("roundUpToPack(%d, %d) = %d, want %d", c.effective, c.pack, got, c.want)
+		}
+	}
+}
+
+func TestComparePackOverflowRejected(t *testing.T) {
+	rfq := &model.RFQ{
+		ID:           "R",
+		BaseCurrency: "USD",
+		Items:        []model.RFQItem{{SKU: "X", Quantity: math.MaxInt64}},
+	}
+	quotes := []model.Quote{
+		{
+			Supplier: "S",
+			Currency: "USD",
+			Freight:  "0",
+			Items:    []model.QuoteItem{{SKU: "X", UnitPrice: "1.00", Pack: 2}},
+		},
+	}
+	if _, err := Compare(rfq, quotes, rates.Builtin()); err == nil {
+		t.Error("expected error for unrepresentable pack rounding, got none")
+	}
+}
+
+func TestCompareMaxQuantityPackOnePreserved(t *testing.T) {
+	rfq := &model.RFQ{
+		ID:           "R",
+		BaseCurrency: "USD",
+		Items:        []model.RFQItem{{SKU: "X", Quantity: math.MaxInt64}},
+	}
+	quotes := []model.Quote{
+		{
+			Supplier: "S",
+			Currency: "USD",
+			Freight:  "0",
+			Items:    []model.QuoteItem{{SKU: "X", UnitPrice: "1.00", Pack: 1}},
+		},
+	}
+	res, err := Compare(rfq, quotes, rates.Builtin())
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := res.Quotes[0].Items[0]
+	if item.OrderQty != math.MaxInt64 {
+		t.Errorf("order qty = %d, want %d", item.OrderQty, int64(math.MaxInt64))
+	}
+	if item.LineCost.Sign() <= 0 {
+		t.Errorf("line cost should be positive, got %s", item.LineCost.String(2))
+	}
+	if res.Quotes[0].LandedCost.Sign() <= 0 {
+		t.Errorf("landed cost should be positive, got %s", res.Quotes[0].LandedCost.String(2))
 	}
 }
 

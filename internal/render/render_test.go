@@ -70,6 +70,49 @@ func TestCSV(t *testing.T) {
 	}
 }
 
+func TestCSVSafe(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"VoltWorks GmbH", "VoltWorks GmbH"},
+		{"=cmd", "'=cmd"},
+		{"+cmd", "'+cmd"},
+		{"-cmd", "'-cmd"},
+		{"@SUM(1,2)", "'@SUM(1,2)"},
+		{"\tcmd", "'\tcmd"},
+		{"\rcmd", "'\rcmd"},
+		{"plain text", "plain text"},
+		{"", ""},
+	}
+	for _, c := range cases {
+		if got := csvSafe(c.in); got != c.want {
+			t.Errorf("csvSafe(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+func TestCSVSanitizesFormulaText(t *testing.T) {
+	res := sampleResult()
+	res.Quotes[0].Supplier = "=HYPERLINK(\"http://evil\")"
+	res.Quotes[0].Incoterm = "@SUM(1,2)"
+	b, err := CSV(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(b)
+	// A raw cell starting with "=" would be emitted as "=...; a defanged
+	// cell starts with "'= instead. Assert the formula opener never reaches
+	// the CSV as a leading "=".
+	if strings.Contains(s, "\"=HYPERLINK") {
+		t.Errorf("CSV emitted an unsanitized formula supplier: %q", s)
+	}
+	if strings.Contains(s, "\"@SUM") {
+		t.Errorf("CSV emitted an unsanitized formula incoterm: %q", s)
+	}
+	// Numeric cells stay untouched.
+	if !strings.Contains(s, "18796.32") {
+		t.Errorf("CSV numeric landed cost changed: %q", s)
+	}
+}
+
 func mustAmt(s string) money.Amount {
 	a, err := money.Parse(s)
 	if err != nil {

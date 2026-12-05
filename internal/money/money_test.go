@@ -35,6 +35,59 @@ func TestParseRejects(t *testing.T) {
 	}
 }
 
+func TestParseRejectsUndocumentedSyntax(t *testing.T) {
+	// The documented grammar is a plain decimal: digits with an optional
+	// fractional part. Fractions, exponents, radix prefixes, digit separators
+	// and signs must all be rejected rather than silently accepted.
+	for _, in := range []string{
+		"0x10",  // hex radix
+		"0o10",  // octal radix prefix
+		"0b101", // binary radix prefix
+		"1e3",   // exponent notation
+		"1E3",   // exponent notation (upper)
+		"1/3",   // fraction bar
+		"1_000", // digit separator
+		"+1",    // explicit sign
+		"-1",    // negative sign
+		"-0.5",  // negative decimal
+		".5",    // no integer digits
+		"5.",    // no fractional digits
+		"1.2.3", // multiple dots
+		"",      // empty
+		" ",     // whitespace only
+	} {
+		if _, err := Parse(in); err == nil {
+			t.Errorf("Parse(%q) expected error, got none", in)
+		}
+	}
+}
+
+func TestParseAcceptsDocumentedGrammar(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"142.50", "142.50"},
+		{"142", "142.00"},
+		{"142.5", "142.50"},
+		{"0", "0.00"},
+		{"0.005", "0.01"},
+		{"1000", "1000.00"},
+		{"010", "10.00"}, // leading zeros are a valid decimal (not radix)
+		{"0.00", "0.00"},
+		{"1234567890.123456", "1234567890.12"},
+	}
+	for _, c := range cases {
+		a, err := Parse(c.in)
+		if err != nil {
+			t.Fatalf("Parse(%q): %v", c.in, err)
+		}
+		if got := a.String(2); got != c.want {
+			t.Errorf("Parse(%q).String(2) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
 func TestArithmetic(t *testing.T) {
 	a, _ := Parse("19.99")
 	b, _ := Parse("0.01")

@@ -1,6 +1,7 @@
 package model
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -59,6 +60,74 @@ func TestLoadQuotesValidation(t *testing.T) {
 	path = writeTemp(t, "quotes:\n  - supplier: A\n    currency: USD\n    freight: \"0\"\n    items:\n      - sku: X\n        unit_price: \"abc\"\n")
 	if _, err := LoadQuotes(path); err == nil {
 		t.Error("expected error for non-numeric unit_price")
+	}
+}
+
+func TestLoadRFQRejectsNonIntegerQuantity(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		value string
+	}{
+		{"fractional", "1.9"},
+		{"exponent", "1e3"},
+		{"hex radix", "0x10"},
+		{"leading zero", "010"},
+		{"underscore", "1_000"},
+		{"negative", "-1"},
+		{"overflow", "9223372036854775808"},
+		{"quoted string", "\"320\""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			doc := "id: X\nbase_currency: USD\nitems:\n  - sku: A\n    quantity: " + c.value + "\n"
+			path := writeTemp(t, doc)
+			if _, err := LoadRFQ(path); err == nil {
+				t.Errorf("expected error for quantity %s, got none", c.value)
+			}
+		})
+	}
+}
+
+func TestLoadQuotesRejectsNonIntegerCountFields(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		item string
+	}{
+		{"pack fractional", "pack: 1.9"},
+		{"moq fractional", "moq: 2.5"},
+		{"pack exponent", "pack: 1e2"},
+		{"moq radix", "moq: 0x10"},
+		{"pack leading zero", "pack: 010"},
+		{"moq underscore", "moq: 1_0"},
+		{"pack overflow", "pack: 9223372036854775808"},
+		{"lead_days fractional", "lead_days: 1.5"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			doc := "quotes:\n  - supplier: A\n    currency: USD\n    freight: \"0\"\n    valid_days: 30\n    items:\n      - sku: X\n        unit_price: \"1\"\n        " + c.item + "\n"
+			path := writeTemp(t, doc)
+			if _, err := LoadQuotes(path); err == nil {
+				t.Errorf("expected error for %s, got none", c.name)
+			}
+		})
+	}
+}
+
+func TestLoadQuotesRejectsNonIntegerValidDays(t *testing.T) {
+	doc := "quotes:\n  - supplier: A\n    currency: USD\n    freight: \"0\"\n    valid_days: 1.5\n    items:\n      - sku: X\n        unit_price: \"1\"\n"
+	path := writeTemp(t, doc)
+	if _, err := LoadQuotes(path); err == nil {
+		t.Error("expected error for fractional valid_days")
+	}
+}
+
+func TestLoadRFQAcceptsMaxQuantity(t *testing.T) {
+	doc := "id: X\nbase_currency: USD\nitems:\n  - sku: A\n    quantity: 9223372036854775807\n"
+	path := writeTemp(t, doc)
+	rfq, err := LoadRFQ(path)
+	if err != nil {
+		t.Fatalf("max int64 quantity should load: %v", err)
+	}
+	if got := int64(rfq.Items[0].Quantity); got != math.MaxInt64 {
+		t.Errorf("quantity = %d, want %d", got, int64(math.MaxInt64))
 	}
 }
 

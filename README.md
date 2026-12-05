@@ -88,6 +88,14 @@ The cheapest *unit price* for the battery cells is NovaCell Shenzhen, but its
 
 All inputs are YAML. Amounts are decimal strings (`"142.50"`), never floats.
 
+Input syntax is strict. Amounts (`unit_price`, `freight`, exchange rates) must
+be a plain non-negative decimal: digits, optionally followed by a dot and more
+digits. Count fields (`quantity`, `pack`, `moq`, `valid_days`, `lead_days`)
+must be plain base-10 non-negative integers. Fraction bars (`1/3`), exponent
+notation (`1e3`), radix prefixes (`0x10`, `010`), digit separators (`1_000`)
+and signs (`+1`, `-1`) are rejected with an error instead of being silently
+reinterpreted, truncated or wrapped.
+
 ### RFQ — `rfq.yaml`
 
 ```yaml

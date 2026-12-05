@@ -202,20 +202,36 @@ func CSV(res *calc.Result) ([]byte, error) {
 		}
 		if err := w.Write([]string{
 			fmt.Sprintf("%d", q.Rank),
-			q.Supplier,
-			q.Currency,
-			q.Incoterm,
+			csvSafe(q.Supplier),
+			csvSafe(q.Currency),
+			csvSafe(q.Incoterm),
 			q.LineTotalBase.String(moneyDecimals),
 			q.FreightBase.String(moneyDecimals),
 			q.LandedCost.String(moneyDecimals),
 			compliant,
-			strings.Join(summaryFlags(q), ";"),
+			csvSafe(strings.Join(summaryFlags(q), ";")),
 		}); err != nil {
 			return nil, err
 		}
 	}
 	w.Flush()
 	return []byte(buf.String()), w.Error()
+}
+
+// csvSafe neutralises spreadsheet formula injection for a text cell. Cells
+// that a spreadsheet would otherwise interpret as a formula (a leading "=",
+// "+", "-", "@", tab or carriage return) are prefixed with a single quote so
+// they render as literal text. Numeric cells never pass through here, so
+// numeric exports are unchanged.
+func csvSafe(s string) string {
+	if s == "" {
+		return s
+	}
+	switch s[0] {
+	case '=', '+', '-', '@', '\t', '\r':
+		return "'" + s
+	}
+	return s
 }
 
 func orDash(s string) string {
