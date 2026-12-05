@@ -102,7 +102,15 @@ digits. Count fields (`quantity`, `pack`, `moq`, `valid_days`, `lead_days`)
 must be plain base-10 non-negative integers. Fraction bars (`1/3`), exponent
 notation (`1e3`), radix prefixes (`0x10`, `010`), digit separators (`1_000`)
 and signs (`+1`, `-1`) are rejected with an error instead of being silently
-reinterpreted, truncated or wrapped.
+reinterpreted, truncated or wrapped. A multi-digit integer part must not start
+with a zero — `010` is an octal radix form, not ten — while a single leading
+zero (`0`, `0.5`) is fine.
+
+Unknown input keys are rejected at every level of every file. A misspelled
+field — for example `moqq` instead of `moq`, or `pak` instead of `pack` —
+fails with an error instead of silently falling back to a default. SKU values
+and the currency codes in a `rates` map are free-form values, not struct
+fields, so they are unaffected.
 
 ### RFQ — `rfq.yaml`
 
@@ -134,6 +142,8 @@ A supplier must price every RFQ `sku`. `pack` and `moq` default to `1` when
 omitted; an explicit `pack: 0` or `moq: 0` is rejected (omit the field, or use
 `1`, to mean "no minimum" or "sold individually"). Items a supplier quotes but
 the RFQ did not request are flagged `extra-item` and ignored in the total.
+Supplier names must be unique within a quotes file, so the winner of a
+comparison is always unambiguous.
 
 ### Rates — `rates.yaml` (optional)
 
@@ -189,6 +199,12 @@ quoteweave example [--dir <dir>]
 quoteweave rates
 quoteweave version
 ```
+
+`example` writes `rfq.yaml`, `quotes.yaml` and `rates.yaml` into the target
+directory. It refuses to overwrite anything that already exists at those
+paths — including symlinks — and fails without leaving a partially written
+directory, so re-running it never clobbers your files. Point it at a fresh
+directory (the Quick start's `./demo` is new), or remove the old files first.
 
 `compare` flags:
 

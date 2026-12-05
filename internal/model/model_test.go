@@ -4,7 +4,10 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/gencodiv/quoteweave/internal/rates"
 )
 
 func TestLoadExampleFiles(t *testing.T) {
@@ -175,4 +178,113 @@ func writeTemp(t *testing.T, content string) string {
 	}
 	f.Close()
 	return f.Name()
+}
+
+// TestLoadQuotesRejectsUnknownFields verifies that a misspelled field such as
+// `moqq` or `pak` fails decoding instead of silently falling back to a
+// default quantity. Unknown fields must be rejected at every level, including
+// nested quote lines.
+func TestLoadQuotesRejectsUnknownFields(t *testing.T) {
+	cases := []struct {
+		name  string
+		doc   string
+		field string
+	}{
+		{
+			"moqq typo",
+			"quotes:\n  - supplier: A\n    currency: USD\n    freight: \"0\"\n    items:\n      - sku: X\n        unit_price: \"1\"\n        moqq: 5\n",
+			"moqq",
+		},
+		{
+			"pak typo",
+			"quotes:\n  - supplier: A\n    currency: USD\n    freight: \"0\"\n    items:\n      - sku: X\n        unit_price: \"1\"\n        pak: 2\n",
+			"pak",
+		},
+		{
+			"unknown quote field",
+			"quotes:\n  - supplier: A\n    currency: USD\n    freight: \"0\"\n    payent_terms: net30\n    items:\n      - sku: X\n        unit_price: \"1\"\n",
+			"payent_terms",
+		},
+		{
+			"unknown top-level field",
+			"quotes:\n  - supplier: A\n    currency: USD\n    freight: \"0\"\n    items:\n      - sku: X\n        unit_price: \"1\"\nquotees: []\n",
+			"quotees",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			path := writeTemp(t, c.doc)
+			_, err := LoadQuotes(path)
+			if err == nil {
+				t.Fatalf("expected error for unknown field %q, got none", c.field)
+			}
+			if !strings.Contains(err.Error(), c.field) {
+				t.Errorf("error %q does not mention unknown field %q", err, c.field)
+			}
+		})
+	}
+}
+
+// TestLoadRFQRejectsUnknownFields verifies strict decoding applies to the RFQ
+// schema too, including nested item lines.
+func TestLoadRFQRejectsUnknownFields(t *testing.T) {
+	cases := []struct {
+		name  string
+		doc   string
+		field string
+	}{
+		{
+			"unknown item field",
+			"id: X\nbase_currency: USD\nitems:\n  - sku: A\n    quantity: 1\n    qty: 2\n",
+			"qty",
+		},
+		{
+			"unknown top-level field",
+			"id: X\nbase_currency: USD\nbase_curreny: EUR\nitems:\n  - sku: A\n    quantity: 1\n",
+			"base_curreny",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			path := writeTemp(t, c.doc)
+			_, err := LoadRFQ(path)
+			if err == nil {
+				t.Fatalf("expected error for unknown field %q, got none", c.field)
+			}
+			if !strings.Contains(err.Error(), c.field) {
+				t.Errorf("error %q does not mention unknown field %q", err, c.field)
+			}
+		})
+	}
+}
+
+// TestLoadRatesRejectsUnknownFieldsButAllowsFreeFormCurrencies verifies that a
+// misspelled top-level field is rejected while the currency keys inside the
+// `rates` map stay free-form.
+func TestLoadRatesRejectsUnknownFieldsButAllowsFreeFormCurrencies(t *testing.T) {
+	path := writeTemp(t, "dtae: \"2024-05-01\"\nrates:\n  USD: \"1.0\"\n")
+	if _, err := LoadRates(path, rates.Builtin()); err == nil {
+		t.Error("expected error for unknown field dtae, got none")
+	} else if !strings.Contains(err.Error(), "dtae") {
+		t.Errorf("error %q does not mention field dtae", err)
+	}
+
+	// Free-form currency codes are map keys, not struct fields: any ISO-like
+	// key must be accepted.
+	path = writeTemp(t, "rates:\n  USD: \"1.0\"\n  XYZ: \"2.5\"\n  abc: \"0.3\"\n")
+	if _, err := LoadRates(path, rates.Builtin()); err != nil {
+		t.Fatalf("free-form currency keys should load: %v", err)
+	}
+}
+
+// TestLoadQuotesRejectsDuplicateSupplier verifies supplier names must be
+// unique, so the winner identity can never be ambiguous.
+func TestLoadQuotesRejectsDuplicateSupplier(t *testing.T) {
+	doc := "quotes:\n" +
+		"  - supplier: Acme\n    currency: USD\n    freight: \"0\"\n    items:\n      - sku: X\n        unit_price: \"1\"\n" +
+		"  - supplier: Acme\n    currency: USD\n    freight: \"0\"\n    items:\n      - sku: X\n        unit_price: \"2\"\n"
+	path := writeTemp(t, doc)
+	if _, err := LoadQuotes(path); err == nil {
+		t.Error("expected error for duplicate supplier name, got none")
+	}
 }

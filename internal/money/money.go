@@ -13,9 +13,11 @@
 //	digits = "0"..."9" { "0"..."9" }
 //
 // Fraction bars ("1/3"), exponent notation ("1e3"), radix prefixes
-// ("0x10", "0o10", "0b101"), digit separators ("1_000") and signs ("+1",
-// "-1") are all rejected, as are values with no integer or no fractional
-// digits (".5", "5.").
+// ("0x10", "0o10", "0b101"), digit separators ("1_000"), signs ("+1",
+// "-1") and leading zeros in a multi-digit integer part ("010", "007.5") are
+// all rejected, as are values with no integer or no fractional digits (".5",
+// "5."). A single leading zero before the decimal point ("0", "0.5") is
+// accepted.
 package money
 
 import (
@@ -40,9 +42,10 @@ func (a Amount) rat() *big.Rat {
 // Parse parses a decimal string such as "142.50", "142" or "142.5".
 //
 // The accepted grammar is strict and documented: one or more decimal digits,
-// optionally followed by a dot and one or more decimal digits. Fraction bars,
-// exponent notation, radix prefixes, digit separators and signs are rejected,
-// and the value must be non-negative.
+// optionally followed by a dot and one or more decimal digits. A multi-digit
+// integer part may not start with a zero, so a value can never be mistaken
+// for an octal radix form. Fraction bars, exponent notation, radix prefixes,
+// digit separators and signs are rejected, and the value must be non-negative.
 func Parse(s string) (Amount, error) {
 	s = strings.TrimSpace(s)
 	if s == "" {
@@ -59,7 +62,8 @@ func Parse(s string) (Amount, error) {
 }
 
 // validDecimal reports whether s matches the documented decimal grammar:
-// one or more digits, optionally followed by a dot and one or more digits.
+// one or more digits, optionally followed by a dot and one or more digits,
+// with no leading zero on a multi-digit integer part.
 func validDecimal(s string) bool {
 	i := 0
 	digits := 0
@@ -69,6 +73,9 @@ func validDecimal(s string) bool {
 	}
 	if digits == 0 {
 		return false // must start with at least one digit
+	}
+	if digits > 1 && s[0] == '0' {
+		return false // "010" is an octal radix form, not a plain decimal
 	}
 	if i == len(s) {
 		return true // integer

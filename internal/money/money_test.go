@@ -53,6 +53,8 @@ func TestParseRejectsUndocumentedSyntax(t *testing.T) {
 		".5",    // no integer digits
 		"5.",    // no fractional digits
 		"1.2.3", // multiple dots
+		"010",   // leading zero (octal radix form)
+		"007.5", // leading zeros
 		"",      // empty
 		" ",     // whitespace only
 	} {
@@ -73,7 +75,7 @@ func TestParseAcceptsDocumentedGrammar(t *testing.T) {
 		{"0", "0.00"},
 		{"0.005", "0.01"},
 		{"1000", "1000.00"},
-		{"010", "10.00"}, // leading zeros are a valid decimal (not radix)
+		{"0.5", "0.50"}, // a single leading zero before the dot is fine
 		{"0.00", "0.00"},
 		{"1234567890.123456", "1234567890.12"},
 	}

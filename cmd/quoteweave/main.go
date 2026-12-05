@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/gencodiv/quoteweave/internal/calc"
 	"github.com/gencodiv/quoteweave/internal/examples"
@@ -137,6 +138,20 @@ func runCompare(args []string) error {
 	return nil
 }
 
+// exampleFile is one synthetic file written by the `example` command.
+type exampleFile struct {
+	name    string
+	content []byte
+}
+
+func exampleFiles() []exampleFile {
+	return []exampleFile{
+		{"rfq.yaml", examples.RFQ},
+		{"quotes.yaml", examples.Quotes},
+		{"rates.yaml", examples.Rates},
+	}
+}
+
 func runExample(args []string) error {
 	fs := flag.NewFlagSet("example", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
@@ -147,16 +162,60 @@ func runExample(args []string) error {
 	if err := os.MkdirAll(*dir, 0o755); err != nil {
 		return err
 	}
-	files := map[string][]byte{
-		"rfq.yaml":    examples.RFQ,
-		"quotes.yaml": examples.Quotes,
-		"rates.yaml":  examples.Rates,
-	}
-	for name, content := range files {
-		path := filepath.Join(*dir, name)
-		if err := os.WriteFile(path, content, 0o644); err != nil {
+	return writeExampleFiles(*dir, exampleFiles())
+}
+
+// writeExampleFiles writes the example files into dir without ever
+// overwriting an existing path. It refuses to clobber regular files and
+// symlinks alike, and it is safe against the check-then-act race by creating
+// each file with O_EXCL. If any file cannot be written, the files already
+// written by this invocation are removed so the destination is never left in
+// a partially written state.
+func writeExampleFiles(dir string, files []exampleFile) error {
+	// Pre-flight: refuse to write over anything that already exists,
+	// including symlinks (even dangling ones), so `example` can never
+	// clobber user data or follow a link out of the destination directory.
+	var existing []string
+	for _, f := range files {
+		path := filepath.Join(dir, f.name)
+		if _, err := os.Lstat(path); err == nil {
+			existing = append(existing, f.name)
+		} else if !os.IsNotExist(err) {
 			return err
 		}
+	}
+	if len(existing) > 0 {
+		return fmt.Errorf("refusing to overwrite existing file(s): %s", strings.Join(existing, ", "))
+	}
+
+	// Create each file atomically with O_EXCL. O_EXCL fails (rather than
+	// truncating or following a link) if the path, or a symlink planted at
+	// the path, appears between the check above and this create.
+	var created []string
+	cleanup := func() {
+		for _, p := range created {
+			os.Remove(p)
+		}
+	}
+	for _, f := range files {
+		path := filepath.Join(dir, f.name)
+		fd, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		if err != nil {
+			cleanup()
+			return err
+		}
+		if _, err := fd.Write(f.content); err != nil {
+			fd.Close()
+			os.Remove(path)
+			cleanup()
+			return err
+		}
+		if err := fd.Close(); err != nil {
+			os.Remove(path)
+			cleanup()
+			return err
+		}
+		created = append(created, path)
 		fmt.Printf("wrote %s\n", path)
 	}
 	fmt.Println("\nNow run: quoteweave compare --rfq rfq.yaml --quotes quotes.yaml --rates rates.yaml")

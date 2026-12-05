@@ -3,6 +3,7 @@
 package model
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"strconv"
@@ -134,6 +135,18 @@ type RatesFile struct {
 	Rates map[string]string `yaml:"rates"`
 }
 
+// strictUnmarshal decodes a YAML document and rejects any mapping key that is
+// not a field of the target struct, at every level of nesting. This turns
+// typos such as `moqq` (for `moq`) or `pak` (for `pack`) into hard errors
+// instead of silently falling back to a default quantity. Free-form values
+// stay free-form: SKU strings and the currency keys of a rates map are not
+// struct fields, so they are unaffected.
+func strictUnmarshal(b []byte, v any) error {
+	dec := yaml.NewDecoder(bytes.NewReader(b))
+	dec.KnownFields(true)
+	return dec.Decode(v)
+}
+
 // LoadRFQ reads and validates an RFQ file.
 func LoadRFQ(path string) (*RFQ, error) {
 	b, err := os.ReadFile(path)
@@ -141,7 +154,7 @@ func LoadRFQ(path string) (*RFQ, error) {
 		return nil, err
 	}
 	var rfq RFQ
-	if err := yaml.Unmarshal(b, &rfq); err != nil {
+	if err := strictUnmarshal(b, &rfq); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
 	}
 	if strings.TrimSpace(rfq.ID) == "" {
@@ -177,17 +190,22 @@ func LoadQuotes(path string) ([]Quote, error) {
 		return nil, err
 	}
 	var qf QuotesFile
-	if err := yaml.Unmarshal(b, &qf); err != nil {
+	if err := strictUnmarshal(b, &qf); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
 	}
 	if len(qf.Quotes) == 0 {
 		return nil, fmt.Errorf("%s: no quotes", path)
 	}
+	seenSupplier := map[string]bool{}
 	for i := range qf.Quotes {
 		q := &qf.Quotes[i]
 		if strings.TrimSpace(q.Supplier) == "" {
 			return nil, fmt.Errorf("%s: quote %d missing supplier", path, i)
 		}
+		if seenSupplier[q.Supplier] {
+			return nil, fmt.Errorf("%s: duplicate supplier %q (supplier names must be unique so the winner is unambiguous)", path, q.Supplier)
+		}
+		seenSupplier[q.Supplier] = true
 		if strings.TrimSpace(q.Currency) == "" {
 			return nil, fmt.Errorf("%s: quote %q missing currency", path, q.Supplier)
 		}
@@ -225,7 +243,7 @@ func LoadRates(path string, base *rates.Table) (*rates.Table, error) {
 		return nil, err
 	}
 	var rf RatesFile
-	if err := yaml.Unmarshal(b, &rf); err != nil {
+	if err := strictUnmarshal(b, &rf); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
 	}
 	t := base
