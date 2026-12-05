@@ -5,6 +5,7 @@ package model
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 	"strings"
@@ -144,7 +145,17 @@ type RatesFile struct {
 func strictUnmarshal(b []byte, v any) error {
 	dec := yaml.NewDecoder(bytes.NewReader(b))
 	dec.KnownFields(true)
-	return dec.Decode(v)
+	if err := dec.Decode(v); err != nil {
+		return err
+	}
+	var extra yaml.Node
+	if err := dec.Decode(&extra); err != io.EOF {
+		if err != nil {
+			return err
+		}
+		return fmt.Errorf("expected exactly one YAML document")
+	}
+	return nil
 }
 
 // LoadRFQ reads and validates an RFQ file.

@@ -184,3 +184,15 @@ func TestCompareRateAliases(t *testing.T) {
 		t.Fatalf("expected lowercase override to give USD 17404.00, got %q (%v)", out, err)
 	}
 }
+
+func TestCompareRejectsSecondQuotesDocument(t *testing.T) {
+	dir := t.TempDir()
+	rfq := filepath.Join(dir, "rfq.yaml")
+	quotes := filepath.Join(dir, "quotes.yaml")
+	writeFile(t, rfq, string(examples.RFQ))
+	writeFile(t, quotes, string(examples.Quotes)+"\n---\n"+string(examples.Quotes))
+	out, err := captureStdout(t, func() error { return run([]string{"compare", "--rfq", rfq, "--quotes", quotes}) })
+	if err == nil || !strings.Contains(err.Error(), "one YAML document") || out != "" {
+		t.Fatalf("expected rejection before ranking, got %q (%v)", out, err)
+	}
+}
