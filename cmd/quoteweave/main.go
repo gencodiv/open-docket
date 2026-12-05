@@ -1,0 +1,181 @@
+// Command quoteweave is an offline B2B RFQ comparison CLI.
+//
+// It reads a buyer's request for quotation and a set of supplier quotes, then
+// ranks the quotes by landed cost in a single base currency, taking pack size,
+// minimum order quantity, freight and explicit per-quote currency into
+// account.
+package main
+
+import (
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"github.com/gencodiv/quoteweave/internal/calc"
+	"github.com/gencodiv/quoteweave/internal/examples"
+	"github.com/gencodiv/quoteweave/internal/model"
+	"github.com/gencodiv/quoteweave/internal/rates"
+	"github.com/gencodiv/quoteweave/internal/render"
+)
+
+const version = "0.1.0"
+
+const usageText = `quoteweave — offline B2B RFQ comparison
+
+Usage:
+  quoteweave compare --rfq <rfq.yaml> --quotes <quotes.yaml> [flags]
+  quoteweave example [--dir <dir>]
+  quoteweave rates
+  quoteweave version
+
+Commands:
+  compare   Rank supplier quotes by landed cost (packs, MOQ, freight, currency).
+  example   Write a synthetic worked example (rfq.yaml, quotes.yaml, rates.yaml).
+  rates     Print the built-in offline exchange-rate snapshot.
+  version   Print the version.
+
+compare flags:
+  --rfq       Path to the RFQ YAML (required).
+  --quotes    Path to the quotes YAML (required).
+  --rates     Optional exchange-rate override YAML.
+  --base      Optional base currency (default: the RFQ base_currency).
+  --format    Output format: table (default), json, or csv.
+  --verbose   Show a per-item breakdown in table output.
+
+Run "quoteweave compare --help" for full flag help.
+`
+
+func main() {
+	if err := run(os.Args[1:]); err != nil {
+		fmt.Fprintf(os.Stderr, "quoteweave: %v\n", err)
+		os.Exit(2)
+	}
+}
+
+func run(args []string) error {
+	if len(args) == 0 {
+		fmt.Print(usageText)
+		return nil
+	}
+	switch args[0] {
+	case "compare":
+		return runCompare(args[1:])
+	case "example":
+		return runExample(args[1:])
+	case "rates":
+		return runRates()
+	case "version", "--version", "-v":
+		fmt.Printf("quoteweave %s\n", version)
+		return nil
+	case "help", "--help", "-h":
+		fmt.Print(usageText)
+		return nil
+	default:
+		return fmt.Errorf("unknown command %q\n\n%s", args[0], usageText)
+	}
+}
+
+func runCompare(args []string) error {
+	fs := flag.NewFlagSet("compare", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	rfqPath := fs.String("rfq", "", "path to RFQ YAML")
+	quotesPath := fs.String("quotes", "", "path to quotes YAML")
+	ratesPath := fs.String("rates", "", "optional exchange-rate override YAML")
+	base := fs.String("base", "", "optional base currency override")
+	format := fs.String("format", "table", "output format: table, json, csv")
+	verbose := fs.Bool("verbose", false, "show per-item breakdown in table output")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *rfqPath == "" || *quotesPath == "" {
+		return fmt.Errorf("compare requires --rfq and --quotes")
+	}
+
+	rfq, err := model.LoadRFQ(*rfqPath)
+	if err != nil {
+		return err
+	}
+	quotes, err := model.LoadQuotes(*quotesPath)
+	if err != nil {
+		return err
+	}
+
+	rt := rates.Builtin()
+	if *ratesPath != "" {
+		if rt, err = model.LoadRates(*ratesPath, rt); err != nil {
+			return err
+		}
+	}
+	if *base != "" {
+		rfq.BaseCurrency = rates.Normalize(*base)
+	}
+
+	res, err := calc.Compare(rfq, quotes, rt)
+	if err != nil {
+		return err
+	}
+
+	switch *format {
+	case "table":
+		fmt.Print(render.Table(res, *verbose))
+	case "json":
+		b, err := render.JSON(res)
+		if err != nil {
+			return err
+		}
+		fmt.Println(string(b))
+	case "csv":
+		b, err := render.CSV(res)
+		if err != nil {
+			return err
+		}
+		fmt.Print(string(b))
+	default:
+		return fmt.Errorf("unknown format %q (want table, json or csv)", *format)
+	}
+	return nil
+}
+
+func runExample(args []string) error {
+	fs := flag.NewFlagSet("example", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	dir := fs.String("dir", ".", "directory to write the example files into")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(*dir, 0o755); err != nil {
+		return err
+	}
+	files := map[string][]byte{
+		"rfq.yaml":    examples.RFQ,
+		"quotes.yaml": examples.Quotes,
+		"rates.yaml":  examples.Rates,
+	}
+	for name, content := range files {
+		path := filepath.Join(*dir, name)
+		if err := os.WriteFile(path, content, 0o644); err != nil {
+			return err
+		}
+		fmt.Printf("wrote %s\n", path)
+	}
+	fmt.Println("\nNow run: quoteweave compare --rfq rfq.yaml --quotes quotes.yaml --rates rates.yaml")
+	return nil
+}
+
+func runRates() error {
+	rt := rates.Builtin()
+	fmt.Printf("Built-in offline exchange-rate snapshot (%s)\n", rt.Date)
+	fmt.Println("Value of one unit of each currency, in USD:")
+	fmt.Println("  USD 1.0")
+	for _, c := range []string{"EUR", "GBP", "CNY", "JPY", "CHF", "CAD", "AUD", "TRY", "INR"} {
+		a, ok := rt.Rates[c]
+		if !ok {
+			continue
+		}
+		fmt.Printf("  %s %s\n", c, a.String(4))
+	}
+	fmt.Println("\nThese are illustrative reference values, not live market data.")
+	fmt.Println("Pass --rates to `compare` with the rates that apply to your deal.")
+	return nil
+}

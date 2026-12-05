@@ -1,0 +1,177 @@
+// Package model defines the on-disk YAML formats for an RFQ, supplier quotes
+// and an exchange-rate override, plus the loaders that read and validate them.
+package model
+
+import (
+	"fmt"
+	"os"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+
+	"github.com/gencodiv/quoteweave/internal/money"
+	"github.com/gencodiv/quoteweave/internal/rates"
+)
+
+// RFQ is the buyer's request for quotation.
+type RFQ struct {
+	ID           string    `yaml:"id"`
+	Title        string    `yaml:"title"`
+	BaseCurrency string    `yaml:"base_currency"`
+	Issued       string    `yaml:"issued,omitempty"`
+	Items        []RFQItem `yaml:"items"`
+}
+
+// RFQItem is one requested line: a SKU and how many units are wanted.
+type RFQItem struct {
+	SKU         string `yaml:"sku"`
+	Description string `yaml:"description,omitempty"`
+	Quantity    int64  `yaml:"quantity"`
+	Unit        string `yaml:"unit,omitempty"`
+}
+
+// Quote is one supplier's response to the RFQ.
+type Quote struct {
+	Supplier        string      `yaml:"supplier"`
+	Currency        string      `yaml:"currency"`
+	Freight         string      `yaml:"freight"`
+	FreightCurrency string      `yaml:"freight_currency,omitempty"`
+	Incoterm        string      `yaml:"incoterm,omitempty"`
+	ValidDays       int         `yaml:"valid_days,omitempty"`
+	Items           []QuoteItem `yaml:"items"`
+}
+
+// QuoteItem is a supplier's price for one SKU, with pack size and MOQ.
+type QuoteItem struct {
+	SKU       string `yaml:"sku"`
+	UnitPrice string `yaml:"unit_price"`
+	Pack      int64  `yaml:"pack,omitempty"`
+	MOQ       int64  `yaml:"moq,omitempty"`
+	LeadDays  int    `yaml:"lead_days,omitempty"`
+}
+
+// QuotesFile is the top-level container for a list of quotes.
+type QuotesFile struct {
+	Quotes []Quote `yaml:"quotes"`
+}
+
+// RatesFile is a user-supplied exchange-rate override.
+type RatesFile struct {
+	Date  string            `yaml:"date,omitempty"`
+	Rates map[string]string `yaml:"rates"`
+}
+
+// LoadRFQ reads and validates an RFQ file.
+func LoadRFQ(path string) (*RFQ, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var rfq RFQ
+	if err := yaml.Unmarshal(b, &rfq); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+	if strings.TrimSpace(rfq.ID) == "" {
+		return nil, fmt.Errorf("%s: missing rfq id", path)
+	}
+	if strings.TrimSpace(rfq.BaseCurrency) == "" {
+		return nil, fmt.Errorf("%s: missing base_currency", path)
+	}
+	if len(rfq.Items) == 0 {
+		return nil, fmt.Errorf("%s: no items", path)
+	}
+	seen := map[string]bool{}
+	for i := range rfq.Items {
+		it := &rfq.Items[i]
+		if strings.TrimSpace(it.SKU) == "" {
+			return nil, fmt.Errorf("%s: item %d missing sku", path, i)
+		}
+		if seen[it.SKU] {
+			return nil, fmt.Errorf("%s: duplicate sku %q", path, it.SKU)
+		}
+		seen[it.SKU] = true
+		if it.Quantity <= 0 {
+			return nil, fmt.Errorf("%s: item %q quantity must be > 0", path, it.SKU)
+		}
+	}
+	return &rfq, nil
+}
+
+// LoadQuotes reads and validates a quotes file.
+func LoadQuotes(path string) ([]Quote, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var qf QuotesFile
+	if err := yaml.Unmarshal(b, &qf); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+	if len(qf.Quotes) == 0 {
+		return nil, fmt.Errorf("%s: no quotes", path)
+	}
+	for i := range qf.Quotes {
+		q := &qf.Quotes[i]
+		if strings.TrimSpace(q.Supplier) == "" {
+			return nil, fmt.Errorf("%s: quote %d missing supplier", path, i)
+		}
+		if strings.TrimSpace(q.Currency) == "" {
+			return nil, fmt.Errorf("%s: quote %q missing currency", path, q.Supplier)
+		}
+		if strings.TrimSpace(q.Freight) == "" {
+			q.Freight = "0"
+		}
+		if _, err := money.Parse(q.Freight); err != nil {
+			return nil, fmt.Errorf("%s: quote %q freight: %w", path, q.Supplier, err)
+		}
+		seen := map[string]bool{}
+		for j := range q.Items {
+			it := &q.Items[j]
+			if strings.TrimSpace(it.SKU) == "" {
+				return nil, fmt.Errorf("%s: quote %q item %d missing sku", path, q.Supplier, j)
+			}
+			if seen[it.SKU] {
+				return nil, fmt.Errorf("%s: quote %q duplicate sku %q", path, q.Supplier, it.SKU)
+			}
+			seen[it.SKU] = true
+			if _, err := money.Parse(it.UnitPrice); err != nil {
+				return nil, fmt.Errorf("%s: quote %q sku %q unit_price: %w", path, q.Supplier, it.SKU, err)
+			}
+			if it.Pack < 0 || it.MOQ < 0 {
+				return nil, fmt.Errorf("%s: quote %q sku %q pack/moq must be >= 0", path, q.Supplier, it.SKU)
+			}
+		}
+	}
+	return qf.Quotes, nil
+}
+
+// LoadRates reads a user-supplied exchange-rate file and layers it on top of
+// the built-in snapshot.
+func LoadRates(path string, base *rates.Table) (*rates.Table, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var rf RatesFile
+	if err := yaml.Unmarshal(b, &rf); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+	t := base
+	if t == nil {
+		t = rates.Builtin()
+	}
+	for c, v := range rf.Rates {
+		a, err := money.Parse(v)
+		if err != nil {
+			return nil, fmt.Errorf("%s: rate for %s: %w", path, c, err)
+		}
+		if a.Sign() <= 0 {
+			return nil, fmt.Errorf("%s: rate for %s must be > 0", path, c)
+		}
+		t.Rates[rates.Normalize(c)] = a
+	}
+	if rf.Date != "" {
+		t.Date = rf.Date
+	}
+	return t, nil
+}

@@ -1,5 +1,225 @@
-<img src="assets/icon.svg" width="64" height="64" alt="">
+# quoteweave
 
-# github-shine
+**Offline B2B RFQ comparison CLI.** Given a request for quotation and a set of
+supplier quotes, `quoteweave` ranks the quotes by *landed cost* in a single
+base currency — taking **pack size**, **MOQ**, **freight**, and **explicit
+per-quote currency** into account.
 
-Created in [T3 Code](https://t3.codes).
+It is a single, deterministic, dependency-light Go binary. It never talks to
+the network at runtime: no live FX rates, no telemetry, no SaaS.
+
+---
+
+## Why this exists
+
+Supplier quotes are usually compared in a spreadsheet, where the arithmetic is
+opaque and easy to get wrong. The classic trap: a supplier with the cheapest
+*unit price* wins, even though a high minimum order quantity forces you to buy
+far more than you need, and freight isn't on the same basis as the price.
+
+`quoteweave` makes the comparison reproducible. Every number in its output is
+derived from explicit inputs with documented rules, so a reviewer can trace a
+ranking back to the source files. See [RESEARCH.md](RESEARCH.md) for the
+sources and design decisions behind each rule.
+
+## Features
+
+- **Landed-cost ranking** — `Σ(order quantity × unit price) + freight`, all
+  normalised to one base currency.
+- **Pack size** — order quantities are rounded *up* to a multiple of the pack
+  size.
+- **MOQ** — order quantity is `max(requested, MOQ)`; a `moq-up` flag appears
+  when the MOQ forces you to buy more than requested.
+- **Freight** — a per-quote freight amount, with an optional separate
+  `freight_currency`.
+- **Explicit currency** — every quote declares its currency (ISO 4217); rates
+  are anchored to USD and overridable via a `--rates` file.
+- **Compliance flags** — missing items make a quote non-compliant (never the
+  winner); extra items are flagged.
+- **Three output formats** — human-readable table, JSON, and CSV.
+- **Zero runtime dependencies** beyond the standard library + one YAML parser.
+
+## Install
+
+Requires Go 1.22+.
+
+```bash
+# Once merged to main:
+go install github.com/gencodiv/quoteweave/cmd/quoteweave@latest
+
+# Install the current development branch directly:
+go install github.com/gencodiv/quoteweave/cmd/quoteweave@feat/quoteweave-cli
+
+# Or build from source:
+git clone https://github.com/gencodiv/quoteweave.git
+cd quoteweave
+go install ./cmd/quoteweave
+```
+
+## Quick start
+
+Generate a synthetic worked example and compare it:
+
+```bash
+quoteweave example --dir ./demo
+quoteweave compare --rfq demo/rfq.yaml --quotes demo/quotes.yaml --rates demo/rates.yaml
+```
+
+Output:
+
+```
+RFQ RFQ-2024-001 — 48V Li-ion rack battery system
+Base currency: USD   (rates snapshot: 2024-05-01)
+
+Rank Supplier          Ccy Items    Freight Total    Flags
+1       VoltWorks GmbH EUR 17932.32  864.00 18796.32 —
+2        AmpNova Texas USD 18837.50    0.00 18837.50 moq-up:CAB-25
+3    NovaCell Shenzhen CNY 24018.90  579.60 24598.50 moq-up:CELL-100, moq-up:CAB-25
+(Items, Freight and Total are in USD.)
+
+Best compliant quote: VoltWorks GmbH (18796.32 USD landed cost)
+```
+
+The cheapest *unit price* for the battery cells is NovaCell Shenzhen, but its
+500-unit MOQ forces an over-buy that pushes its landed cost above the other two
+— the exact trap this tool exists to catch.
+
+## Input formats
+
+All inputs are YAML. Amounts are decimal strings (`"142.50"`), never floats.
+
+### RFQ — `rfq.yaml`
+
+```yaml
+id: RFQ-2024-001
+title: "48V Li-ion rack battery system"
+base_currency: USD
+items:
+  - sku: CELL-100
+    quantity: 320
+```
+
+### Quotes — `quotes.yaml`
+
+```yaml
+quotes:
+  - supplier: "VoltWorks GmbH"
+    currency: EUR
+    freight: "800"          # freight is in `currency` unless overridden
+    incoterm: FCA           # optional; informational
+    items:
+      - sku: CELL-100
+        unit_price: "38.50"
+        pack: 4             # sold in multiples of 4
+        moq: 320            # minimum order quantity
+```
+
+A supplier must price every RFQ `sku`. `pack` and `moq` default to `1` when
+omitted. Items a supplier quotes but the RFQ did not request are flagged
+`extra-item` and ignored in the total.
+
+### Rates — `rates.yaml` (optional)
+
+```yaml
+date: "2024-05-01"
+rates:            # value of ONE unit of each currency, in USD
+  USD: "1.0"
+  EUR: "1.08"
+  CNY: "0.138"
+```
+
+The built-in snapshot is **illustrative** (see `quoteweave rates`) and is meant
+to be replaced with the rates that apply to your deal. Pass your own with
+`--rates rates.yaml`; entries override or extend the built-in table. If a
+quote uses a currency with no known rate, `quoteweave` fails with a clear
+message rather than silently guessing.
+
+## How it computes
+
+For each quote, for each RFQ item:
+
+1. `effective = max(requested, moq)`
+2. `order_qty = ceil(effective / pack) * pack` (round up to a whole pack)
+3. `line_cost = unit_price × order_qty` (quote currency)
+4. `line_total = Σ line_cost`
+5. `landed = line_total + freight` (freight converted from `freight_currency`,
+   or the quote currency)
+6. Convert `landed` to the RFQ `base_currency` via the USD-anchored rates.
+
+Quotes are ranked by landed cost, ascending. A quote missing any RFQ item is
+`non-compliant` and is never selected as the winner.
+
+Flags:
+
+| Flag | Meaning |
+| --- | --- |
+| `moq-up:SKU` | Supplier MOQ exceeds the requested quantity (you'd buy more than asked). |
+| `pack-up:SKU` | Order was rounded up to a multiple of the pack size. |
+| `missing-item:SKU` | Quote does not price an RFQ item. |
+| `extra-item:SKU` | Quote prices an item not in the RFQ. |
+
+## Command reference
+
+```text
+quoteweave compare --rfq <rfq.yaml> --quotes <quotes.yaml> [flags]
+quoteweave example [--dir <dir>]
+quoteweave rates
+quoteweave version
+```
+
+`compare` flags:
+
+```text
+--rfq       Path to the RFQ YAML (required)
+--quotes    Path to the quotes YAML (required)
+--rates     Optional exchange-rate override YAML
+--base      Optional base currency (default: the RFQ base_currency)
+--format    table (default) | json | csv
+--verbose   Show a per-item breakdown in table output
+```
+
+### JSON output
+
+```bash
+quoteweave compare --rfq demo/rfq.yaml --quotes demo/quotes.yaml --format json
+```
+
+### Verbose table
+
+```bash
+quoteweave compare --rfq demo/rfq.yaml --quotes demo/quotes.yaml --verbose
+```
+
+## Exact arithmetic
+
+Monetary values use Go's `math/big.Rat` (exact rationals) internally, so
+`0.1 + 0.2` is `0.3` — not `0.30000000000000004` — even after currency
+conversion. Values round half-up only at display time. See
+`internal/money`.
+
+## Repository layout
+
+```
+cmd/quoteweave/      CLI entry point and command dispatch
+internal/
+  money/             exact decimal arithmetic
+  rates/             USD-anchored exchange-rate table
+  model/             YAML types and loaders
+  calc/              the landed-cost comparison engine
+  render/            table / JSON / CSV output
+  examples/          embedded synthetic worked example
+.github/workflows/   CI (gofmt, vet, race tests, build, smoke test)
+RESEARCH.md          sources and design implications
+```
+
+## Development
+
+```bash
+make test      # go test ./...
+make vet       # go vet ./...
+make build     # go build -o bin/quoteweave ./cmd/quoteweave
+```
+
+## License
+
+[MIT](LICENSE)

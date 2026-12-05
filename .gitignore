@@ -1,0 +1,12 @@
+# Built binaries
+/quoteweave
+/bin/
+/dist/
+
+# Test and coverage artifacts
+*.test
+*.out
+coverage.txt
+
+# Editor/OS noise
+.DS_Store
