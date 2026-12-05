@@ -1,0 +1,19 @@
+# Synthetic worked example — a B2B RFQ for a 48V Li-ion rack battery system.
+# This file is fabricated for demonstration and contains no real supplier data.
+id: RFQ-2024-001
+title: "48V Li-ion rack battery system"
+base_currency: USD
+issued: "2024-05-01"
+items:
+  - sku: CELL-100
+    description: "3.2V 100Ah LiFePO4 prismatic cell"
+    quantity: 320
+    unit: pcs
+  - sku: BMS-16S
+    description: "16S 100A battery management system"
+    quantity: 20
+    unit: pcs
+  - sku: CAB-25
+    description: "25mm² flexible cable and lug kit"
+    quantity: 40
+    unit: pcs

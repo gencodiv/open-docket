@@ -1,0 +1,62 @@
+# Synthetic supplier quotes for the worked example. All data is fabricated.
+#
+# Each quote declares its currency explicitly. Freight is in the quote's
+# currency unless freight_currency is set. pack and moq default to 1 when
+# omitted.
+quotes:
+  - supplier: "VoltWorks GmbH"
+    currency: EUR
+    freight: "800"
+    incoterm: FCA
+    valid_days: 30
+    items:
+      - sku: CELL-100
+        unit_price: "38.50"
+        pack: 4
+        moq: 320
+      - sku: BMS-16S
+        unit_price: "210.00"
+        pack: 1
+        moq: 20
+      - sku: CAB-25
+        unit_price: "2.10"
+        pack: 10
+        moq: 40
+
+  - supplier: "NovaCell Shenzhen"
+    currency: CNY
+    freight: "4200"
+    incoterm: FOB
+    valid_days: 30
+    items:
+      - sku: CELL-100
+        unit_price: "290.00"
+        pack: 4
+        moq: 500        # MOQ forces buying 500 instead of 320
+      - sku: BMS-16S
+        unit_price: "1380.00"
+        pack: 1
+        moq: 20
+      - sku: CAB-25
+        unit_price: "14.50"
+        pack: 10
+        moq: 100        # MOQ forces buying 100 instead of 40
+
+  - supplier: "AmpNova Texas"
+    currency: USD
+    freight: "0"        # DDP: freight already included in unit price
+    incoterm: DDP
+    valid_days: 45
+    items:
+      - sku: CELL-100
+        unit_price: "44.00"
+        pack: 4
+        moq: 320
+      - sku: BMS-16S
+        unit_price: "232.00"
+        pack: 1
+        moq: 20
+      - sku: CAB-25
+        unit_price: "2.35"
+        pack: 10
+        moq: 50         # MOQ slightly above the requested 40

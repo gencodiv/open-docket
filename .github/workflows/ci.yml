@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test (Go ${{ matrix.go }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        go: ['1.22.x', '1.23.x']
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ matrix.go }}
+          cache: true
+
+      - name: Format check
+        run: test -z "$(gofmt -l .)"
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test (race)
+        run: go test -race ./...
+
+      - name: Build
+        run: go build ./...
+
+      - name: Smoke test (worked example)
+        run: |
+          go build -o open-docket ./cmd/open-docket
+          ./open-docket compare \
+            --rfq internal/examples/rfq.yaml \
+            --quotes internal/examples/quotes.yaml \
+            --rates internal/examples/rates.yaml | tee /tmp/open-docket.out
+          grep -q "Best compliant quote: VoltWorks GmbH" /tmp/open-docket.out
+          echo "smoke test passed"

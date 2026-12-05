@@ -1,0 +1,16 @@
+# Synthetic exchange-rate snapshot used by the worked example.
+# Rates are the value of one unit of each currency in USD (1 EUR = 1.08 USD).
+# These are illustrative and must be replaced with the rates that apply to a
+# real deal. open-docket never fetches live rates.
+date: "2024-05-01"
+rates:
+  USD: "1.0"
+  EUR: "1.08"
+  GBP: "1.27"
+  CNY: "0.138"
+  JPY: "0.0066"
+  CHF: "1.11"
+  CAD: "0.73"
+  AUD: "0.66"
+  TRY: "0.031"
+  INR: "0.012"
