@@ -56,7 +56,7 @@ func renderSummary(b *strings.Builder, res *calc.Result) {
 			flags = "—"
 		}
 		rows = append(rows, []string{
-			fmt.Sprintf("%d", q.Rank),
+			rankCell(q),
 			q.Supplier,
 			q.Currency,
 			q.LineTotalBase.String(moneyDecimals),
@@ -75,7 +75,7 @@ func renderVerbose(b *strings.Builder, res *calc.Result) {
 	}
 	for _, q := range res.Quotes {
 		rows = append(rows, []string{
-			fmt.Sprintf("%d", q.Rank),
+			rankCell(q),
 			q.Supplier,
 			q.Currency,
 			orDash(q.Incoterm),
@@ -153,6 +153,15 @@ func summaryFlags(q calc.QuoteResult) []string {
 	return out
 }
 
+// rankCell renders the rank for a table row: a dash for a non-compliant
+// quote (Rank 0), otherwise the 1-based rank.
+func rankCell(q calc.QuoteResult) string {
+	if q.Rank == 0 {
+		return "—"
+	}
+	return fmt.Sprintf("%d", q.Rank)
+}
+
 func findWinner(res *calc.Result) *calc.QuoteResult {
 	for i := range res.Quotes {
 		if res.Quotes[i].Supplier == res.Winner {
@@ -201,7 +210,7 @@ func CSV(res *calc.Result) ([]byte, error) {
 			compliant = "true"
 		}
 		if err := w.Write([]string{
-			fmt.Sprintf("%d", q.Rank),
+			rankCSV(q),
 			csvSafe(q.Supplier),
 			csvSafe(q.Currency),
 			csvSafe(q.Incoterm),
@@ -216,6 +225,16 @@ func CSV(res *calc.Result) ([]byte, error) {
 	}
 	w.Flush()
 	return []byte(buf.String()), w.Error()
+}
+
+// rankCSV renders the rank column: empty for a non-compliant quote (Rank 0),
+// otherwise the 1-based rank. The compliant column already carries the
+// compliance signal, so an empty rank means "not ranked" rather than zero.
+func rankCSV(q calc.QuoteResult) string {
+	if q.Rank == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%d", q.Rank)
 }
 
 // csvSafe neutralises spreadsheet formula injection for a text cell. Cells

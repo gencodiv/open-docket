@@ -44,17 +44,25 @@ sources and design decisions behind each rule.
 Requires Go 1.22+.
 
 ```bash
-# Once merged to main:
+# Once merged to main, install the latest release:
 go install github.com/gencodiv/quoteweave/cmd/quoteweave@latest
 
-# Install the current development branch directly:
-go install github.com/gencodiv/quoteweave/cmd/quoteweave@feat/quoteweave-cli
-
-# Or build from source:
+# Before merge, build the candidate from the pull request branch:
 git clone https://github.com/gencodiv/quoteweave.git
 cd quoteweave
+git checkout feat/quoteweave-cli
 go install ./cmd/quoteweave
+
+# Or pin one exact commit by its full SHA:
+go install github.com/gencodiv/quoteweave/cmd/quoteweave@<full-commit-sha>
 ```
+
+`@latest` resolves to the newest tagged release on the default branch, so it
+only works after the pull request merges to `main`; before that it installs
+the bare baseline rather than the candidate. Go rejects `@<branch>` when the
+branch name contains a slash: `@feat/quoteweave-cli` fails with
+`disallowed version string`. Use a full commit SHA, or check out the branch and
+build from source, instead.
 
 ## Quick start
 
@@ -123,8 +131,9 @@ quotes:
 ```
 
 A supplier must price every RFQ `sku`. `pack` and `moq` default to `1` when
-omitted. Items a supplier quotes but the RFQ did not request are flagged
-`extra-item` and ignored in the total.
+omitted; an explicit `pack: 0` or `moq: 0` is rejected (omit the field, or use
+`1`, to mean "no minimum" or "sold individually"). Items a supplier quotes but
+the RFQ did not request are flagged `extra-item` and ignored in the total.
 
 ### Rates — `rates.yaml` (optional)
 
@@ -155,7 +164,13 @@ For each quote, for each RFQ item:
 6. Convert `landed` to the RFQ `base_currency` via the USD-anchored rates.
 
 Quotes are ranked by landed cost, ascending. A quote missing any RFQ item is
-`non-compliant` and is never selected as the winner.
+`non-compliant`, gets no rank, and is listed after the ranked quotes; it is
+never selected as the winner. A partial offer therefore never appears as rank
+1.
+
+Ties on landed cost are broken deterministically: compliant quotes first, then
+by supplier name (ascending). Tied quotes receive distinct sequential ranks
+(1, 2, ...) rather than a shared rank.
 
 Flags:
 
@@ -204,6 +219,11 @@ Monetary values use Go's `math/big.Rat` (exact rationals) internally, so
 `0.1 + 0.2` is `0.3` — not `0.30000000000000004` — even after currency
 conversion. Values round half-up only at display time. See
 `internal/money`.
+
+The table and CSV outputs round every amount to two decimal places (half-up)
+for display. JSON emits exact decimals with up to six decimal places and
+trailing zeros trimmed, so `18837.50` appears as `18837.5` in JSON and as
+`18837.50` in the table and CSV.
 
 ## Repository layout
 

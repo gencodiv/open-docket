@@ -121,6 +121,65 @@ func mustAmt(s string) money.Amount {
 	return a
 }
 
+func TestRankCell(t *testing.T) {
+	if got := rankCell(calc.QuoteResult{Rank: 1}); got != "1" {
+		t.Errorf("rankCell(1) = %q, want \"1\"", got)
+	}
+	if got := rankCell(calc.QuoteResult{Rank: 0}); got != "—" {
+		t.Errorf("rankCell(0) = %q, want dash", got)
+	}
+	if got := rankCSV(calc.QuoteResult{Rank: 2}); got != "2" {
+		t.Errorf("rankCSV(2) = %q, want \"2\"", got)
+	}
+	if got := rankCSV(calc.QuoteResult{Rank: 0}); got != "" {
+		t.Errorf("rankCSV(0) = %q, want empty", got)
+	}
+}
+
+func TestNonCompliantQuoteUnrankedInCSV(t *testing.T) {
+	res := &calc.Result{
+		RFQID:        "R",
+		BaseCurrency: "USD",
+		RatesDate:    "2024-05-01",
+		Winner:       "FullCo",
+		Quotes: []calc.QuoteResult{
+			{
+				Supplier:      "FullCo",
+				Currency:      "USD",
+				LineTotalBase: mustAmt("35.00"),
+				FreightBase:   mustAmt("0.00"),
+				LandedCost:    mustAmt("35.00"),
+				Compliant:     true,
+				Rank:          1,
+			},
+			{
+				Supplier:      "CheapCo",
+				Currency:      "USD",
+				LineTotalBase: mustAmt("10.00"),
+				FreightBase:   mustAmt("0.00"),
+				LandedCost:    mustAmt("10.00"),
+				Compliant:     false,
+				Rank:          0,
+				Flags:         []string{calc.FlagNonCompliant, calc.FlagMissing + ":ITEM-B"},
+			},
+		},
+	}
+	b, err := CSV(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(b)
+	if !strings.Contains(s, "\n1,FullCo,") {
+		t.Errorf("CSV missing ranked FullCo row: %q", s)
+	}
+	if !strings.Contains(s, "\n,CheapCo,") {
+		t.Errorf("CSV missing empty-rank CheapCo row: %q", s)
+	}
+	if strings.Contains(s, "\n1,CheapCo") {
+		t.Errorf("CSV ranked the non-compliant quote: %q", s)
+	}
+}
+
 func sampleResult() *calc.Result {
 	return &calc.Result{
 		RFQID:        "RFQ-2024-001",

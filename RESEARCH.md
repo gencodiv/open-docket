@@ -14,7 +14,7 @@ trace every rule back to a source rather than to an arbitrary choice.
   low-value, standardized ("off-the-shelf") procurement where the buyer knows
   the specification and wants competitive pricing, and requires soliciting
   at least three suppliers.
-  <https://uncitral.un.org/en/texts/procurement/modellaw/publicprocurement>
+  <https://uncitral.un.org/en/texts/procurement/modellaw/public_procurement>
   — *Design implication:* the core object of the tool is the buyer's fixed
   specification (the RFQ) plus a set of competing priced responses (the
   quotes); comparison is fundamentally price-centric.

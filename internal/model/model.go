@@ -35,7 +35,8 @@ type RFQItem struct {
 // must be a plain base-10 integer. Floats ("1.9"), exponent notation ("1e3"),
 // radix forms ("0x10", "010") and digit separators ("1_000") are rejected, so
 // a value can never be silently truncated or reinterpreted during decoding.
-// It covers quantity, pack size, MOQ and the day-count fields.
+// It covers quantity and the day-count fields. Pack size and MOQ use
+// PositiveCount instead, which additionally rejects an explicit zero.
 type Count int64
 
 // UnmarshalYAML decodes a strict non-negative integer scalar.
@@ -76,6 +77,32 @@ func parseCount(s string) (int64, error) {
 	return v, nil
 }
 
+// PositiveCount is a count field that must be explicitly positive when
+// present. Its zero value means "omitted", which callers treat as the
+// field's documented default (1 for pack size and MOQ). An explicit zero
+// ("pack: 0", "moq: 0") is rejected at decode time, so a zero can never be
+// silently reinterpreted as the default.
+type PositiveCount int64
+
+// UnmarshalYAML decodes a strict positive integer scalar (>= 1).
+func (p *PositiveCount) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind != yaml.ScalarNode {
+		return fmt.Errorf("line %d: expected an integer scalar", node.Line)
+	}
+	if node.Tag != "!!int" {
+		return fmt.Errorf("line %d: expected an integer, got %q", node.Line, node.Value)
+	}
+	v, err := parseCount(node.Value)
+	if err != nil {
+		return fmt.Errorf("line %d: %w", node.Line, err)
+	}
+	if v == 0 {
+		return fmt.Errorf("line %d: must be a positive integer (>= 1), or omit the field", node.Line)
+	}
+	*p = PositiveCount(v)
+	return nil
+}
+
 // Quote is one supplier's response to the RFQ.
 type Quote struct {
 	Supplier        string      `yaml:"supplier"`
@@ -89,11 +116,11 @@ type Quote struct {
 
 // QuoteItem is a supplier's price for one SKU, with pack size and MOQ.
 type QuoteItem struct {
-	SKU       string `yaml:"sku"`
-	UnitPrice string `yaml:"unit_price"`
-	Pack      Count  `yaml:"pack,omitempty"`
-	MOQ       Count  `yaml:"moq,omitempty"`
-	LeadDays  Count  `yaml:"lead_days,omitempty"`
+	SKU       string        `yaml:"sku"`
+	UnitPrice string        `yaml:"unit_price"`
+	Pack      PositiveCount `yaml:"pack,omitempty"`
+	MOQ       PositiveCount `yaml:"moq,omitempty"`
+	LeadDays  Count         `yaml:"lead_days,omitempty"`
 }
 
 // QuotesFile is the top-level container for a list of quotes.
@@ -183,9 +210,8 @@ func LoadQuotes(path string) ([]Quote, error) {
 			if _, err := money.Parse(it.UnitPrice); err != nil {
 				return nil, fmt.Errorf("%s: quote %q sku %q unit_price: %w", path, q.Supplier, it.SKU, err)
 			}
-			if it.Pack < 0 || it.MOQ < 0 {
-				return nil, fmt.Errorf("%s: quote %q sku %q pack/moq must be >= 0", path, q.Supplier, it.SKU)
-			}
+			// pack and moq are PositiveCount: a present value is already
+			// positive, and an omitted value (zero) is the documented default.
 		}
 	}
 	return qf.Quotes, nil

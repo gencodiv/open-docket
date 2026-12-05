@@ -131,6 +131,39 @@ func TestLoadRFQAcceptsMaxQuantity(t *testing.T) {
 	}
 }
 
+func TestLoadQuotesRejectsExplicitZeroCountFields(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		item string
+	}{
+		{"zero pack", "pack: 0"},
+		{"zero moq", "moq: 0"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			doc := "quotes:\n  - supplier: A\n    currency: USD\n    freight: \"0\"\n    items:\n      - sku: X\n        unit_price: \"1\"\n        " + c.item + "\n"
+			path := writeTemp(t, doc)
+			if _, err := LoadQuotes(path); err == nil {
+				t.Errorf("expected error for %s, got none", c.name)
+			}
+		})
+	}
+}
+
+func TestLoadQuotesAllowsOmittedPackAndMOQ(t *testing.T) {
+	doc := "quotes:\n  - supplier: A\n    currency: USD\n    freight: \"0\"\n    items:\n      - sku: X\n        unit_price: \"1\"\n"
+	path := writeTemp(t, doc)
+	quotes, err := LoadQuotes(path)
+	if err != nil {
+		t.Fatalf("omitted pack/moq should load: %v", err)
+	}
+	if got := int64(quotes[0].Items[0].Pack); got != 0 {
+		t.Errorf("omitted pack = %d, want 0 (unset)", got)
+	}
+	if got := int64(quotes[0].Items[0].MOQ); got != 0 {
+		t.Errorf("omitted moq = %d, want 0 (unset)", got)
+	}
+}
+
 func writeTemp(t *testing.T, content string) string {
 	t.Helper()
 	f, err := os.CreateTemp(t.TempDir(), "*.yaml")

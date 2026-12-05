@@ -58,7 +58,7 @@ type QuoteResult struct {
 	LandedCost      money.Amount `json:"landed_cost" yaml:"landed_cost"`         // base currency
 	Flags           []string     `json:"flags,omitempty" yaml:"flags,omitempty"`
 	Compliant       bool         `json:"compliant" yaml:"compliant"`
-	Rank            int          `json:"rank" yaml:"rank"`
+	Rank            int          `json:"rank,omitempty" yaml:"rank,omitempty"`
 }
 
 // Result is the full comparison output.
@@ -73,10 +73,10 @@ type Result struct {
 
 // Compare computes and ranks the landed cost of every quote.
 //
-// Quotes are ranked by landed cost in the base currency, ascending. A quote
-// that fails to price every RFQ item is marked non-compliant and is never
-// selected as the winner, though it still appears in the ranking with its
-// partial total.
+// Compliant quotes are ranked by landed cost in the base currency, ascending.
+// A quote that fails to price every RFQ item is marked non-compliant, gets no
+// rank (Rank 0), and is listed after the ranked quotes; it is never selected
+// as the winner.
 func Compare(rfq *model.RFQ, quotes []model.Quote, rt *rates.Table) (*Result, error) {
 	base := rates.Normalize(rfq.BaseCurrency)
 	if !rt.Has(base) {
@@ -98,21 +98,28 @@ func Compare(rfq *model.RFQ, quotes []model.Quote, rt *rates.Table) (*Result, er
 		res.Quotes = append(res.Quotes, qr)
 	}
 
+	// Compliant quotes first, then non-compliant. Within each group, order by
+	// landed cost ascending, then by supplier name for deterministic ties.
 	sort.SliceStable(res.Quotes, func(i, j int) bool {
+		if res.Quotes[i].Compliant != res.Quotes[j].Compliant {
+			return res.Quotes[i].Compliant
+		}
 		c := res.Quotes[i].LandedCost.Cmp(res.Quotes[j].LandedCost)
 		if c != 0 {
 			return c < 0
 		}
-		// Tie-break: compliant quotes first, then by supplier name.
-		if res.Quotes[i].Compliant != res.Quotes[j].Compliant {
-			return res.Quotes[i].Compliant
-		}
 		return res.Quotes[i].Supplier < res.Quotes[j].Supplier
 	})
 
+	// Only compliant quotes receive a rank; non-compliant quotes stay at 0.
+	rank := 1
 	for i := range res.Quotes {
-		res.Quotes[i].Rank = i + 1
-		if res.Winner == "" && res.Quotes[i].Compliant {
+		if !res.Quotes[i].Compliant {
+			continue
+		}
+		res.Quotes[i].Rank = rank
+		rank++
+		if res.Winner == "" {
 			res.Winner = res.Quotes[i].Supplier
 		}
 	}
@@ -145,7 +152,10 @@ func computeQuote(rfq *model.RFQ, q model.Quote, base string, rt *rates.Table) (
 		Incoterm:        strings.ToUpper(strings.TrimSpace(q.Incoterm)),
 	}
 
-	freight, _ := money.Parse(q.Freight)
+	freight, err := money.Parse(q.Freight)
+	if err != nil {
+		return QuoteResult{}, fmt.Errorf("%s freight: %w", q.Supplier, err)
+	}
 	qr.Freight = freight
 
 	lineTotal := money.Zero()
@@ -162,7 +172,6 @@ func computeQuote(rfq *model.RFQ, q model.Quote, base string, rt *rates.Table) (
 			ir.Flags = []string{FlagMissing}
 			compliant = false
 			qr.Items = append(qr.Items, ir)
-			qr.Flags = append(qr.Flags, FlagNonCompliant)
 			continue
 		}
 
@@ -233,6 +242,11 @@ func computeQuote(rfq *model.RFQ, q model.Quote, base string, rt *rates.Table) (
 		for _, f := range it.Flags {
 			qr.Flags = append(qr.Flags, f+":"+it.SKU)
 		}
+	}
+
+	// One non-compliant flag, however many items are missing.
+	if !compliant {
+		qr.Flags = append([]string{FlagNonCompliant}, qr.Flags...)
 	}
 	return qr, nil
 }
