@@ -250,7 +250,12 @@ func LoadRates(path string, base *rates.Table) (*rates.Table, error) {
 	if t == nil {
 		t = rates.Builtin()
 	}
+	overrides := make(map[string]money.Amount, len(rf.Rates))
 	for c, v := range rf.Rates {
+		code := rates.Normalize(c)
+		if _, exists := overrides[code]; exists {
+			return nil, fmt.Errorf("%s: duplicate rate for %s", path, code)
+		}
 		a, err := money.Parse(v)
 		if err != nil {
 			return nil, fmt.Errorf("%s: rate for %s: %w", path, c, err)
@@ -258,7 +263,10 @@ func LoadRates(path string, base *rates.Table) (*rates.Table, error) {
 		if a.Sign() <= 0 {
 			return nil, fmt.Errorf("%s: rate for %s must be > 0", path, c)
 		}
-		t.Rates[rates.Normalize(c)] = a
+		overrides[code] = a
+	}
+	for code, amount := range overrides {
+		t.Rates[code] = amount
 	}
 	if rf.Date != "" {
 		t.Date = rf.Date

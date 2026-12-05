@@ -165,3 +165,22 @@ func TestCompareRejectsTypoKeys(t *testing.T) {
 		})
 	}
 }
+
+func TestCompareRateAliases(t *testing.T) {
+	dir := t.TempDir()
+	rfq := filepath.Join(dir, "rfq.yaml")
+	quotes := filepath.Join(dir, "quotes.yaml")
+	rates := filepath.Join(dir, "rates.yaml")
+	writeFile(t, rfq, string(examples.RFQ))
+	writeFile(t, quotes, string(examples.Quotes))
+	args := []string{"compare", "--rfq", rfq, "--quotes", quotes, "--rates", rates}
+	writeFile(t, rates, "rates: {EUR: '1', ' eur ': '2'}")
+	if err := run(args); err == nil || !strings.Contains(err.Error(), "duplicate rate for EUR") {
+		t.Fatalf("expected duplicate EUR rate error, got %v", err)
+	}
+	writeFile(t, rates, "rates: {eur: '1'}")
+	out, err := captureStdout(t, func() error { return run(args) })
+	if err != nil || !strings.Contains(out, "17404.00") {
+		t.Fatalf("expected lowercase override to give USD 17404.00, got %q (%v)", out, err)
+	}
+}
