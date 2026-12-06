@@ -145,6 +145,8 @@ type Result struct {
 	Winner       string        `json:"winner,omitempty" yaml:"winner,omitempty"`
 	// Split is present only when a split award was requested.
 	Split *SplitAward `json:"split,omitempty" yaml:"split,omitempty"`
+	// Sensitivity is present only when a sensitivity sweep was requested.
+	Sensitivity *SensitivityReport `json:"sensitivity,omitempty" yaml:"sensitivity,omitempty"`
 }
 
 // PriceOptions tunes how a comparison is priced. The zero value prices exactly
@@ -155,6 +157,8 @@ type PriceOptions struct {
 	// FreightScale multiplies every quote's freight amount, exactly. A nil
 	// scale leaves freight as declared.
 	FreightScale *money.Amount
+	// Sensitivity, when set, adds the FX and freight sensitivity report.
+	Sensitivity *SensitivityOptions
 }
 
 // Compare computes and ranks the landed cost of every quote.
@@ -182,6 +186,13 @@ func CompareWithOptions(rfq *model.RFQ, quotes []model.Quote, rt *rates.Table, o
 	}
 	if opts.Split {
 		res.Split = computeSplit(computed, res)
+	}
+	if opts.Sensitivity != nil {
+		rep, err := computeSensitivity(rfq, quotes, rt, res, *opts.Sensitivity)
+		if err != nil {
+			return nil, err
+		}
+		res.Sensitivity = rep
 	}
 	return res, nil
 }
