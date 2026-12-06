@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/gencodiv/open-docket/internal/model"
+	"github.com/gencodiv/open-docket/internal/money"
 	"github.com/gencodiv/open-docket/internal/rates"
 )
 
@@ -546,5 +547,86 @@ func TestOmittedPackAndMOQDefaultToOne(t *testing.T) {
 	}
 	if len(it.Flags) != 0 {
 		t.Errorf("flags = %v, want none", it.Flags)
+	}
+}
+
+// TestFreightScalePricesTheShockedFreightExactly checks the freight scale is
+// applied to the declared amount with exact arithmetic and flows into the
+// landed cost, the breakdown and the split award's fixed cost.
+//
+//	10 x X at 2.00 = 20.00 goods, freight 12.50 USD
+//	+20% freight = 15.00 -> landed 35.00
+func TestFreightScalePricesTheShockedFreightExactly(t *testing.T) {
+	rfq := &model.RFQ{ID: "R", BaseCurrency: "USD", Items: []model.RFQItem{{SKU: "X", Quantity: 10}}}
+	quotes := []model.Quote{
+		{Supplier: "S", Currency: "USD", Freight: "12.50", Items: []model.QuoteItem{{SKU: "X", UnitPrice: "2.00"}}},
+	}
+	scale, err := money.Parse("1.2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := CompareWithOptions(rfq, quotes, rates.Builtin(), PriceOptions{FreightScale: &scale, Split: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := res.Quotes[0]
+	if got := q.Freight.String(2); got != "15.00" {
+		t.Errorf("freight = %s, want 15.00", got)
+	}
+	if got := q.LandedCost.String(2); got != "35.00" {
+		t.Errorf("landed cost = %s, want 35.00", got)
+	}
+	if got := q.Breakdown.TotalLandedCost.String(2); got != "35.00" {
+		t.Errorf("breakdown total = %s, want 35.00", got)
+	}
+	if res.Split == nil || res.Split.SplitCost.String(2) != "35.00" {
+		t.Errorf("split cost = %v, want 35.00", res.Split)
+	}
+
+	// A nil scale leaves the declared freight alone.
+	plain, err := CompareWithOptions(rfq, quotes, rates.Builtin(), PriceOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := plain.Quotes[0].LandedCost.String(2); got != "32.50" {
+		t.Errorf("unscaled landed cost = %s, want 32.50", got)
+	}
+}
+
+// TestZeroPriceOptionsMatchCompare guards the compatibility promise: the zero
+// options price exactly as Compare and CompareWithSplit do.
+func TestZeroPriceOptionsMatchCompare(t *testing.T) {
+	rfq := &model.RFQ{ID: "R", BaseCurrency: "USD", Items: []model.RFQItem{
+		{SKU: "A", Quantity: 10}, {SKU: "B", Quantity: 5}}}
+	quotes := []model.Quote{
+		{Supplier: "One", Currency: "EUR", Freight: "100", Items: []model.QuoteItem{
+			{SKU: "A", UnitPrice: "1.00"}, {SKU: "B", UnitPrice: "2.00"}}},
+		{Supplier: "Two", Currency: "USD", Freight: "0", Items: []model.QuoteItem{
+			{SKU: "A", UnitPrice: "3.00"}, {SKU: "B", UnitPrice: "1.00"}}},
+	}
+	plain, err := Compare(rfq, quotes, rates.Builtin())
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts, err := CompareWithOptions(rfq, quotes, rates.Builtin(), PriceOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range plain.Quotes {
+		if plain.Quotes[i].LandedCost.Cmp(opts.Quotes[i].LandedCost) != 0 {
+			t.Errorf("%s landed = %s vs %s", plain.Quotes[i].Supplier,
+				plain.Quotes[i].LandedCost.String(4), opts.Quotes[i].LandedCost.String(4))
+		}
+	}
+	withSplit, err := CompareWithSplit(rfq, quotes, rates.Builtin())
+	if err != nil {
+		t.Fatal(err)
+	}
+	optsSplit, err := CompareWithOptions(rfq, quotes, rates.Builtin(), PriceOptions{Split: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if withSplit.Split.SplitCost.Cmp(optsSplit.Split.SplitCost) != 0 {
+		t.Errorf("split cost = %s vs %s", withSplit.Split.SplitCost.String(4), optsSplit.Split.SplitCost.String(4))
 	}
 }
