@@ -39,12 +39,23 @@ sources and design decisions behind each rule.
 
 ## Features
 
-- **Landed-cost ranking** — `Σ(order quantity × unit price) + freight`, all
-  normalised to one base currency.
+- **Landed-cost ranking** — `Σ(order quantity × unit price) + freight + insurance
+  + duty + clearance`, all normalised to one base currency.
 - **Pack size** — order quantities are rounded *up* to a multiple of the pack
   size.
 - **MOQ** — order quantity is `max(requested, MOQ)`; a `moq-up` flag appears
   when the MOQ forces you to buy more than requested.
+- **Volume price breaks** — an optional `tiers` list per line; the tier is
+  selected from the *orderable* quantity, so pack rounding and MOQ can move a
+  line into a cheaper break.
+- **Customs duty, insurance and clearance** — optional exact-decimal rates and
+  fixed amounts, reported as a named landed-cost breakdown.
+- **Incoterm double-count warnings** — a `DDP` quote that also declares duty, or
+  a `CIF`/`CIP` quote that also declares insurance, is flagged rather than
+  silently summed.
+- **Split award** — `--split` compares the best single supplier against the
+  optimal multi-supplier award, accounting for each supplier's per-order fixed
+  costs.
 - **Freight** — a per-quote freight amount, with an optional separate
   `freight_currency`.
 - **Explicit currency** — every quote declares its currency (ISO 4217); rates
@@ -164,6 +175,94 @@ the RFQ did not request are flagged `extra-item` and ignored in the total.
 Supplier names must be unique within a quotes file, so the winner of a
 comparison is always unambiguous.
 
+### Volume price breaks
+
+A line prices itself in exactly one of two ways: a flat `unit_price`, or a
+non-empty `tiers` list. Declaring both is ambiguous and rejected; declaring
+neither is rejected too.
+
+```yaml
+items:
+  - sku: PUMP-200
+    pack: 60
+    moq: 10
+    tiers:
+      - min_qty: 1
+        unit_price: "180.00"
+      - min_qty: 110
+        unit_price: "165.00"
+```
+
+`min_qty` is the orderable quantity at which that price starts to apply. Tiers
+must be sorted by **strictly increasing** `min_qty`; an unsorted list, a
+duplicate `min_qty`, or a `min_qty` below 1 is rejected at load time.
+
+The applicable tier is the highest `min_qty` the **orderable quantity** reaches
+— after MOQ and pack rounding, not the requested quantity. In the example above,
+100 requested units at `pack: 60` order as 120, which reaches the 110-unit break
+and prices the whole line at `165.00`. At `pack: 1` the order stays at 100 and
+pays `180.00`. This is an **all-units** schedule: the reached tier's price
+applies to every unit in the order. Incremental schedules, where each tier's
+price applies only to the units inside that tier, are not supported.
+
+If the orderable quantity reaches no tier at all, the item is unpriced at that
+quantity. The line is flagged `no-tier:SKU` and the quote becomes
+non-compliant — the tool never silently raises your order to reach a break.
+Raise `moq` on that line if you do want to buy up to the break.
+
+### Customs duty, insurance and clearance
+
+All four are optional quote-level fields. Each percentage is an exact decimal
+in `[0, 100]`; a negative or above-100 rate is rejected.
+
+```yaml
+quotes:
+  - supplier: "Rheinwerk GmbH"
+    currency: EUR
+    freight: "600"
+    incoterm: FOB
+    duty_rate_pct: "5"                 # applies to every line without its own rate
+    insurance_rate_pct: "1"            # of the goods subtotal, quote currency
+    customs_clearance_fee: "120"
+    items:
+      - sku: PUMP-200
+        unit_price: "165.00"
+      - sku: GASKET-10
+        unit_price: "2.40"
+        duty_rate_pct: "10"            # overrides the quote rate for this line
+```
+
+| Field | Meaning |
+| --- | --- |
+| `duty_rate_pct` | Duty percentage on each line's goods cost. A line's own `duty_rate_pct` overrides the quote's. |
+| `insurance` | Fixed insurance amount, in `insurance_currency` (default: the quote currency). |
+| `insurance_rate_pct` | Insurance as a percentage of the goods subtotal, always in the quote currency. |
+| `insurance_currency` | Currency of a fixed `insurance` amount. |
+| `customs_clearance_fee` | Fixed customs-clearance amount, in `customs_clearance_currency` (default: the quote currency). |
+| `customs_clearance_currency` | Currency of `customs_clearance_fee`. |
+| `allow_incoterm_double_count` | Acknowledge that the declared duty, clearance or insurance is genuinely additional to what the Incoterm already assigns to the seller. |
+
+`insurance` and `insurance_rate_pct` are mutually exclusive — declaring both is
+ambiguous and rejected. A `*_currency` field without its amount is rejected
+too, as is `insurance_currency` alongside `insurance_rate_pct`.
+
+Duty is charged on the **goods cost** of each line, not on freight or insurance.
+See [RESEARCH.md](RESEARCH.md) for why that basis was chosen.
+
+### Incoterm double-count flags
+
+Incoterms allocate cost between buyer and seller, so an explicit amount for a
+cost the seller already bears is probably a double count. `open-docket` still
+computes it — it never infers pricing from the term — but it says so:
+
+| Flag | Raised when |
+| --- | --- |
+| `duty-double-count` | `incoterm: DDP` and the quote declares duty or a clearance fee. |
+| `insurance-double-count` | `incoterm: CIF` or `CIP` and the quote declares insurance. |
+
+Set `allow_incoterm_double_count: true` to silence the flags when the amounts
+really are additional.
+
 ### Rates — `rates.yaml` (optional)
 
 ```yaml
@@ -186,13 +285,17 @@ For each quote, for each RFQ item:
 
 1. `effective = max(requested, moq)`
 2. `order_qty = ceil(effective / pack) * pack` (round up to a whole pack)
-3. `line_cost = unit_price × order_qty` (quote currency)
-4. `line_total = Σ line_cost`
-5. `landed = line_total + freight` (freight converted from `freight_currency`,
-   or the quote currency)
-6. Convert `landed` to the RFQ `base_currency` via the USD-anchored rates.
+3. `unit_price` = the volume tier with the highest `min_qty` that `order_qty`
+   reaches, or the flat `unit_price` when the line has no tiers
+4. `line_cost = unit_price × order_qty` (quote currency)
+5. `line_duty = line_cost × duty_rate_pct / 100` (line rate, else quote rate)
+6. `goods_subtotal = Σ line_cost`; `duty = Σ line_duty`
+7. `insurance` = the fixed amount, or `goods_subtotal × insurance_rate_pct / 100`
+8. `landed = goods_subtotal + freight + insurance + duty + clearance`, each
+   component converted to the RFQ `base_currency` via the USD-anchored rates
 
-Quotes are ranked by landed cost, ascending. A quote missing any RFQ item is
+Quotes are ranked by landed cost, ascending. A quote missing any RFQ item, or
+with an item whose tiers do not reach the orderable quantity, is
 `non-compliant`, gets no rank, and is listed after the ranked quotes; it is
 never selected as the winner. A partial offer therefore never appears as rank
 1.
@@ -207,8 +310,102 @@ Flags:
 | --- | --- |
 | `moq-up:SKU` | Supplier MOQ exceeds the requested quantity (you'd buy more than asked). |
 | `pack-up:SKU` | Order was rounded up to a multiple of the pack size. |
+| `tier:SKU@MIN_QTY` | A volume tier set the price; `MIN_QTY` is the break that applied. |
+| `no-tier:SKU` | The line declares tiers but the orderable quantity reaches none of them. |
 | `missing-item:SKU` | Quote does not price an RFQ item. |
 | `extra-item:SKU` | Quote prices an item not in the RFQ. |
+| `duty-double-count` | DDP quote that also declares duty or a clearance fee. |
+| `insurance-double-count` | CIF or CIP quote that also declares insurance. |
+
+## Split award
+
+`--split` adds a multi-supplier award alongside the single-supplier ranking. The
+cost model is:
+
+- every RFQ item is bought from exactly one supplier;
+- a supplier that receives at least one item pays its whole per-order fixed cost
+  — freight, a fixed insurance amount and the clearance fee — once;
+- duty and a rate-derived insurance amount scale with the goods, so they are
+  per-item costs;
+- the orderable quantity is unchanged, so splitting never changes which volume
+  tier applies.
+
+With 12 or fewer suppliers the solver evaluates **every** subset of suppliers
+and reports a provably optimal award (`solver: exact-subset`). Above 12 it falls
+back to a deterministic prune-from-naive local search and says so
+(`solver: greedy-prune`, `split-heuristic` flag). The single-supplier award is
+itself one of the evaluated subsets, so an exact split can never cost more than
+the best single supplier.
+
+The report also carries `naive_split_total_landed_cost`: buying every line from
+its cheapest supplier while paying every opened purchase order's fixed cost.
+Comparing it with the optimal award is the point of the feature — a line-by-line
+split often loses once per-order freight is counted.
+
+## Worked example: tiers, duty and split award
+
+`open-docket example --variant tiers` writes a second synthetic example.
+
+```bash
+open-docket example --dir ./demo-tiers --variant tiers
+open-docket compare --rfq demo-tiers/rfq.yaml --quotes demo-tiers/quotes.yaml \
+  --rates demo-tiers/rates.yaml --split
+```
+
+RFQ `RFQ-2024-002`, base `USD`, 100 × `PUMP-200` and 500 × `GASKET-10`.
+Rates: 1 EUR = 1.08 USD, 1 CNY = 0.138 USD.
+
+**Rheinwerk GmbH** — EUR, FOB, freight `600`, duty `5%`, insurance `1%`,
+clearance `120`.
+
+- `PUMP-200`: `pack: 60`, `moq: 10`, tiers `1 → 180.00`, `110 → 165.00`.
+  `order = ceil(100/60) × 60 = 120`, which reaches the 110 break, so the line
+  prices at `165.00` — `165.00 × 120 = 19800.00 EUR`, duty `990.00 EUR`.
+- `GASKET-10`: `2.40`, `pack: 100`, `moq: 100`. `order = 500`, line
+  `1200.00 EUR`, duty `60.00 EUR`.
+- goods `21000.00`, duty `1050.00`, insurance `21000.00 × 1% = 210.00`,
+  freight `600.00`, clearance `120.00` → `22980.00 EUR`.
+- In USD: `22680.00 + 648.00 + 226.80 + 1134.00 + 129.60` = **`24818.40`**.
+
+**Shenzhen Precision** — CNY, FOB, freight `3000`, duty `5%`, fixed insurance
+`400`, clearance `800`.
+
+- `PUMP-200`: `pack: 10`, `moq: 20`, tiers `1 → 1150.00`, `80 → 1080.00`.
+  `order = 100` reaches the 80 break → `1080.00 × 100 = 108000.00 CNY`, duty
+  `5400.00 CNY`.
+- `GASKET-10`: `25.00`, `pack: 100`, `moq: 200` → `order = 500`, line
+  `12500.00 CNY`, duty `625.00 CNY`.
+- goods `120500.00`, duty `6025.00`, insurance `400.00`, freight `3000.00`,
+  clearance `800.00` → `130725.00 CNY` = **`18040.05 USD`**.
+
+**Midwest Valve** — USD, DDP, freight `0`, duty `3%` (flagged
+`duty-double-count`).
+
+- `PUMP-200`: `pack: 10`, `moq: 10`, tiers `1 → 210.00`, `120 → 190.00`.
+  `order = 100` stays below the 120 break → `210.00 × 100 = 21000.00 USD`, duty
+  `630.00 USD`.
+- `GASKET-10`: `2.90`, `pack: 50`, `moq: 100` → `order = 500`, line
+  `1450.00 USD`, duty `43.50 USD`.
+- goods `22450.00` + duty `673.50` = **`23123.50 USD`**.
+
+Ranking: Shenzhen `18040.05`, Midwest `23123.50`, Rheinwerk `24818.40`.
+
+**Split award.** Per-item base cost is goods + duty + rate insurance; fixed
+cost is freight + fixed insurance + clearance.
+
+| | `PUMP-200` | `GASKET-10` | fixed |
+| --- | --- | --- | --- |
+| Shenzhen | `14904.00 + 745.20 = 15649.20` | `1725.00 + 86.25 = 1811.25` | `414.00 + 55.20 + 110.40 = 579.60` |
+| Midwest | `21000.00 + 630.00 = 21630.00` | `1450.00 + 43.50 = 1493.50` | `0.00` |
+| Rheinwerk | `21384.00 + 1069.20 + 213.84 = 22667.04` | `1296.00 + 64.80 + 12.96 = 1373.76` | `648.00 + 129.60 = 777.60` |
+
+- Optimal `{Shenzhen, Midwest}`: `579.60 + 15649.20 + 1493.50` = **`17722.30`**
+- Naive line-by-line (`PUMP-200` from Shenzhen, `GASKET-10` from Rheinwerk):
+  `579.60 + 777.60 + 15649.20 + 1373.76` = **`18380.16`**
+- Best single supplier: **`18040.05`** → savings **`317.75`**
+
+The naive split is *worse* than the best single supplier, while the optimal
+split is better. That gap is exactly what per-order fixed costs decide.
 
 ## Command reference
 
@@ -224,6 +421,8 @@ directory. It refuses to overwrite anything that already exists at those
 paths — including symlinks — and fails without leaving a partially written
 directory, so re-running it never clobbers your files. Point it at a fresh
 directory (the Quick start's `./demo` is new), or remove the old files first.
+`--variant legacy` (the default) writes the flat-price example;
+`--variant tiers` writes the volume-tier, duty and split example.
 
 `compare` flags:
 
@@ -234,6 +433,7 @@ directory (the Quick start's `./demo` is new), or remove the old files first.
 --base      Optional base currency (default: the RFQ base_currency)
 --format    table (default) | json | csv
 --verbose   Show a per-item breakdown in table output
+--split     Also derive the optimal multi-supplier split award
 ```
 
 ### JSON output
@@ -259,6 +459,56 @@ The table and CSV outputs round every amount to two decimal places (half-up)
 for display. JSON emits exact decimals with up to six decimal places and
 trailing zeros trimmed, so `18837.50` appears as `18837.5` in JSON and as
 `18837.50` in the table and CSV.
+
+Duty and insurance percentages are exact decimals too: `line_cost × rate / 100`
+is computed as a rational, so a `5%` duty on `19800.00` is exactly `990.00` and
+never `989.9999999999999`. Each landed-cost component is converted to the base
+currency separately and then summed, which for exact rationals is identical to
+converting the total in one step — the test suite asserts both agree.
+
+## Compatibility
+
+Everything added in this release is optional and additive.
+
+- **Input.** A quotes file with no `tiers`, `duty_rate_pct`, `insurance`,
+  `insurance_rate_pct`, `customs_clearance_fee` or
+  `allow_incoterm_double_count` parses and prices exactly as before. A line
+  without `tiers` still uses `unit_price`.
+- **Table output.** Byte-identical for inputs that use none of the new fields.
+  The extra `Insur`/`Duty`/`Clear` columns and the verbose `Tier` column appear
+  only when a result actually uses them, and the split section only with
+  `--split`.
+- **JSON.** Existing fields keep their names, order and values. New fields are
+  appended: per-line `duty_rate_pct`, `duty`, `duty_base`, `tiered`,
+  `tier_min_qty`, `no_tier`; per-quote `insurance`, `duty`, `clearance`, their
+  currencies and base amounts, and a `landed_cost_breakdown` object. `split` is
+  absent unless requested.
+- **CSV.** The original nine columns keep their positions and values. Five
+  breakdown columns are appended after `flags`; `tiers` and the `split_*`
+  columns are appended only when present.
+- **API.** `calc.Compare` keeps its signature and behaviour. `calc.CompareWithSplit`
+  is new.
+
+## Limitations
+
+- **All-units tiers only.** A reached tier's price applies to the whole order.
+  Incremental schedules are not supported.
+- **Duty basis is goods cost.** Duty is not charged on freight or insurance.
+  Jurisdictions that assess duty on a CIF or CIP customs value will need the
+  freight and insurance components folded into the duty base, which this release
+  does not do.
+- **No tax modelling.** `duty_rate_pct` is a single flat percentage per line.
+  Value-added tax, excise, anti-dumping duties, tariff-rate quotas and
+  preferential-origin rates are out of scope.
+- **Split award assumes fixed per-order costs.** Freight, fixed insurance and
+  clearance are charged in full for every supplier that receives at least one
+  line. The model does not consolidate shipments across suppliers, does not
+  model supplier capacity, and does not consider lead time, payment terms or
+  supply risk.
+- **Split solver above 12 suppliers is a heuristic.** It reports
+  `split-heuristic` and is not guaranteed optimal.
+- **Rates are offline and illustrative.** The built-in snapshot is not market
+  data; supply `--rates` for a real deal.
 
 ## Repository layout
 

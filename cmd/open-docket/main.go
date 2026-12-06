@@ -35,7 +35,6 @@ Commands:
   example   Write a synthetic worked example (rfq.yaml, quotes.yaml, rates.yaml).
   rates     Print the built-in offline exchange-rate snapshot.
   version   Print the version.
-
 compare flags:
   --rfq       Path to the RFQ YAML (required).
   --quotes    Path to the quotes YAML (required).
@@ -43,6 +42,7 @@ compare flags:
   --base      Optional base currency (default: the RFQ base_currency).
   --format    Output format: table (default), json, or csv.
   --verbose   Show a per-item breakdown in table output.
+  --split     Also derive the optimal multi-supplier split award.
 
 Run "open-docket compare --help" for full flag help.
 `
@@ -86,6 +86,7 @@ func runCompare(args []string) error {
 	base := fs.String("base", "", "optional base currency override")
 	format := fs.String("format", "table", "output format: table, json, csv")
 	verbose := fs.Bool("verbose", false, "show per-item breakdown in table output")
+	split := fs.Bool("split", false, "also derive the optimal multi-supplier split award")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -112,7 +113,12 @@ func runCompare(args []string) error {
 		rfq.BaseCurrency = rates.Normalize(*base)
 	}
 
-	res, err := calc.Compare(rfq, quotes, rt)
+	var res *calc.Result
+	if *split {
+		res, err = calc.CompareWithSplit(rfq, quotes, rt)
+	} else {
+		res, err = calc.Compare(rfq, quotes, rt)
+	}
 	if err != nil {
 		return err
 	}
@@ -144,10 +150,26 @@ type exampleFile struct {
 	content []byte
 }
 
-func exampleFiles() []exampleFile {
+// exampleVariants are the synthetic worked examples the `example` command can
+// write. Each variant uses the same three file names, so the follow-up
+// `compare` invocation is identical whichever variant was written.
+var exampleVariants = map[string]func() []exampleFile{
+	"legacy": legacyExampleFiles,
+	"tiers":  tiersExampleFiles,
+}
+
+func legacyExampleFiles() []exampleFile {
 	return []exampleFile{
 		{"rfq.yaml", examples.RFQ},
 		{"quotes.yaml", examples.Quotes},
+		{"rates.yaml", examples.Rates},
+	}
+}
+
+func tiersExampleFiles() []exampleFile {
+	return []exampleFile{
+		{"rfq.yaml", examples.TiersRFQ},
+		{"quotes.yaml", examples.TiersQuotes},
 		{"rates.yaml", examples.Rates},
 	}
 }
@@ -156,13 +178,18 @@ func runExample(args []string) error {
 	fs := flag.NewFlagSet("example", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	dir := fs.String("dir", ".", "directory to write the example files into")
+	variant := fs.String("variant", "legacy", "worked example to write: legacy (flat prices) or tiers (volume tiers, duty, insurance, split)")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	build, ok := exampleVariants[*variant]
+	if !ok {
+		return fmt.Errorf("unknown variant %q (want legacy or tiers)", *variant)
 	}
 	if err := os.MkdirAll(*dir, 0o755); err != nil {
 		return err
 	}
-	return writeExampleFiles(*dir, exampleFiles())
+	return writeExampleFiles(*dir, build())
 }
 
 // writeExampleFiles writes the example files into dir without ever
@@ -219,6 +246,7 @@ func writeExampleFiles(dir string, files []exampleFile) error {
 		fmt.Printf("wrote %s\n", path)
 	}
 	fmt.Println("\nNow run: open-docket compare --rfq rfq.yaml --quotes quotes.yaml --rates rates.yaml")
+	fmt.Println("Add --split to also derive the optimal multi-supplier split award.")
 	return nil
 }
 

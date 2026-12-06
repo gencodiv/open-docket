@@ -13,3 +13,12 @@ var Quotes []byte
 
 //go:embed rates.yaml
 var Rates []byte
+
+// TiersRFQ and TiersQuotes are the second worked example: volume price breaks,
+// customs duty, insurance, a clearance fee and a split award.
+//
+//go:embed rfq-tiers.yaml
+var TiersRFQ []byte
+
+//go:embed quotes-tiers.yaml
+var TiersQuotes []byte

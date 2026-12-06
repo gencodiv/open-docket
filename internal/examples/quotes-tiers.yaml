@@ -1,0 +1,79 @@
+# Synthetic supplier quotes for the volume-tier / duty / split worked example.
+# All data is fabricated.
+#
+# Every line prices itself either with a flat `unit_price` or with a non-empty
+# `tiers` list — never both. A tier's `min_qty` is the ordered quantity at
+# which that price starts to apply, and the ordered quantity is the requested
+# quantity after MOQ and pack rounding. So a pack size can push an order across
+# a price break, as Rheinwerk's PUMP-200 line shows below.
+quotes:
+  - supplier: "Rheinwerk GmbH"
+    currency: EUR
+    freight: "600"
+    incoterm: FOB
+    valid_days: 30
+    duty_rate_pct: "5"
+    insurance_rate_pct: "1"
+    customs_clearance_fee: "120"
+    items:
+      - sku: PUMP-200
+        # Requested 100, but pack 60 rounds the order up to 120, which reaches
+        # the 110-unit break. At pack 1 the order would stay at 100 and pay
+        # 180.00 per unit.
+        pack: 60
+        moq: 10
+        tiers:
+          - min_qty: 1
+            unit_price: "180.00"
+          - min_qty: 110
+            unit_price: "165.00"
+      - sku: GASKET-10
+        unit_price: "2.40"
+        pack: 100
+        moq: 100
+
+  - supplier: "Shenzhen Precision"
+    currency: CNY
+    freight: "3000"
+    incoterm: FOB
+    valid_days: 30
+    duty_rate_pct: "5"
+    insurance: "400"                 # fixed amount, in the quote currency
+    customs_clearance_fee: "800"
+    items:
+      - sku: PUMP-200
+        pack: 10
+        moq: 20
+        tiers:
+          - min_qty: 1
+            unit_price: "1150.00"
+          - min_qty: 80
+            unit_price: "1080.00"
+      - sku: GASKET-10
+        unit_price: "25.00"
+        pack: 100
+        moq: 200
+
+  - supplier: "Midwest Valve"
+    currency: USD
+    freight: "0"
+    incoterm: DDP
+    valid_days: 45
+    # DDP already assigns import duty to the seller, so declaring a duty rate
+    # here is a likely double count. open-docket still computes it and flags it
+    # as duty-double-count; set allow_incoterm_double_count: true to silence
+    # the flag when the duty really is additional.
+    duty_rate_pct: "3"
+    items:
+      - sku: PUMP-200
+        pack: 10
+        moq: 10
+        tiers:
+          - min_qty: 1
+            unit_price: "210.00"
+          - min_qty: 120
+            unit_price: "190.00"
+      - sku: GASKET-10
+        unit_price: "2.90"
+        pack: 50
+        moq: 100

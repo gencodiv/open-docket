@@ -1,0 +1,18 @@
+# Synthetic worked example — an RFQ for an industrial pump assembly.
+# This file is fabricated for demonstration and contains no real supplier data.
+#
+# Run it with the matching quotes-tiers.yaml to exercise volume price breaks,
+# customs duty, insurance, clearance fees and the split award.
+id: RFQ-2024-002
+title: "Industrial pump assembly"
+base_currency: USD
+issued: "2024-05-01"
+items:
+  - sku: PUMP-200
+    description: "200 l/min centrifugal process pump"
+    quantity: 100
+    unit: pcs
+  - sku: GASKET-10
+    description: "10-bar flange gasket set"
+    quantity: 500
+    unit: sets
