@@ -1,0 +1,65 @@
+# Synthetic worked example — a garment bill of materials for a kids fleece
+# programme. All data is fabricated.
+#
+# Roll it up to a component RFQ with:
+#   open-docket bom-to-rfq --bom bom.yaml --out rfq.yaml
+# then compare the matching quotes-bom.yaml (written as quotes.yaml by
+# `example --variant bom`) with --split --sensitivity.
+#
+# Hand-checked rollup (exact demand -> whole-unit order quantity):
+#   FABRIC-FLEECE-320: 320 gsm x 1.8 m x 1.25 m / 1000 = 0.72 kg per garment;
+#     +8% wastage = 0.7776 kg; 500 hoodies + 300 joggers = 800 garments
+#     -> 622.08 kg -> order 623 kg.
+#   RIB-CUFF: 0.45 m x 1.05 = 0.4725 m per garment x 800 = 378 m exactly.
+#   LABEL-WOVEN: 1 pc x 800 = 800 pcs.
+#   ZIPPER: 1 pc x 1.02 = 1.02 pcs per hoodie x 500 = 510 pcs.
+id: BOM-2026-001
+title: "Kids fleece programme"
+base_currency: USD
+garments:
+  - sku: HOODIE
+    description: "Kids hoodie, fleece"
+    quantity: 500
+    components:
+      - sku: FABRIC-FLEECE-320
+        description: "320 gsm cotton fleece, 1.8 m usable width"
+        unit: kg
+        fabric:
+          gsm: "320"
+          width_m: "1.8"
+          length_m: "1.25"   # marker length per garment
+        wastage_pct: "8"
+      - sku: RIB-CUFF
+        description: "2x2 rib cuff and hem tape"
+        unit: m
+        per_unit: "0.45"
+        wastage_pct: "5"
+      - sku: LABEL-WOVEN
+        description: "Woven brand label"
+        unit: pcs
+        per_unit: "1"
+      - sku: ZIPPER
+        description: "#5 coil zipper, 60 cm"
+        unit: pcs
+        per_unit: "1"
+        wastage_pct: "2"
+  - sku: JOGGER
+    description: "Kids jogger, fleece"
+    quantity: 300
+    components:
+      # The same fabric SKU must declare the same unit and the same
+      # consumption per garment; wastage may differ per garment.
+      - sku: FABRIC-FLEECE-320
+        unit: kg
+        fabric:
+          gsm: "320"
+          width_m: "1.8"
+          length_m: "1.25"
+        wastage_pct: "8"
+      - sku: RIB-CUFF
+        unit: m
+        per_unit: "0.45"
+        wastage_pct: "5"
+      - sku: LABEL-WOVEN
+        unit: pcs
+        per_unit: "1"
