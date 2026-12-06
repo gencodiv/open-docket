@@ -190,6 +190,103 @@ trace every rule back to a source rather than to an arbitrary choice.
   against, so `savings` is zero, `no-single-supplier` is flagged and the
   recommendation is `split`.
 
+### Apparel BOM and fabric consumption
+
+- **SAP — "BOM Explosion and Determining Dependent Requirements"** (ERP
+  PP-MRP documentation)
+  <https://help.sap.com/docs/SAP_ERP/85d3fce10e264972a0155c8b46ecf93b/d2abce5314894208e10000000a174cb4.html>
+  — "The bill of material is exploded for every new procurement proposal for
+  an assembly during the planning run. Dependent requirements, which mean the
+  required quantities, are determined for all the assemblies and components
+  needed to produce the product."
+  — *Design implication:* `bom-to-rfq` is a BOM explosion: garment quantities
+  extend each component's consumption-per-garment into procurement demand.
+  The tool stops at the purchased-component level — the RFQ is the procurement
+  proposal — and does not attempt MRP's netting, lot sizing or lead-time
+  offsetting.
+
+- **Oracle — "Gross to Net Explosion Overview"** (MRP/Supply Chain Planning
+  help)
+  <https://docs.oracle.com/cd/A60725_05/html/comnls/us/mrp/grossovr.htm>
+  — Gross-to-net explosion translates assembly requirements into component
+  requirements "taking into account existing inventories" and scheduled
+  receipts.
+  — *Design implication:* the rollup deliberately reports **gross** demand.
+  Inventory and open orders are not inputs to a BOM file, so netting would
+  require data the tool does not have; the limitation is documented rather
+  than guessed at.
+
+- **ASCM/APICS Dictionary — "bill-of-material explosion"** (19th ed.; entry
+  mirrored in the Lytica glossary)
+  <https://www.lytica.com/resources/glossary/bom-explosion/>
+  — "The process of determining component identities, quantities per assembly,
+  and other parent/component relationship data for a parent item."
+  — *Design implication:* the BOM format carries exactly those three things —
+  component SKU, consumption per garment, and the parent garment — and nothing
+  that belongs to a planning engine.
+
+- **ApparelSearch — "Fabric Consumption and Costing"**
+  <https://www.apparelsearch.com/fabric_consumption_costing.htm>
+  — Knit fabric consumption is weight-based: kilograms per garment derive from
+  pattern area × GSM / 1000, with a cutting-wastage allowance applied on top;
+  the wastage allowance is shown separately on the cost sheet.
+  — *Design implication:* a `fabric` component derives kilograms from
+  `gsm × width_m × length_m / 1000`, and `wastage_pct` is a separate, explicit
+  field rather than a factor hidden inside the consumption.
+
+- **Weaverine — "Fabric consumption, garment markers and GSM"**
+  <https://www.weaverine.com/blog/fabric-consumption-garment-marker>
+  — Bulk consumption is marker-based: marker length × marker width × GSM /
+  1000, divided by the garments in the marker; end-of-lay and roll-end losses
+  are added on top, and knit wastage around 8% is typical.
+  — *Design implication:* `length_m` is documented as the *marker length per
+  garment*, the same quantity a factory derives from a CAD marker, and the
+  worked example uses an 8% knit wastage allowance. Wastage is applied per
+  garment before aggregation, because marker efficiency belongs to the garment
+  being cut, not to the shared material.
+
+### FX sensitivity and break-even exchange rates
+
+- **Hyperbots — "FX sensitivity analysis" (glossary)**
+  <https://www.hyperbots.com/glossary/fx-sensitivity-analysis>
+  — Defines the method as mapping currency exposures (including procurement
+  costs) and applying rate scenarios such as ±5/10/15%, with
+  FX impact = foreign-currency exposure × percentage rate change.
+  — *Design implication:* the sensitivity report is exposure-based: each
+  quote's exposure per currency is the base-currency value of the parts
+  denominated in it, and the symmetric ±pct scenario grid re-prices the whole
+  comparison through the ranking engine rather than approximating the impact.
+
+- **Castle Currency Management — "Risk and Sensitivity Analysis"**
+  <https://castlecurrency.com/risk-and-sensitivity-analysis/>
+  — Frames sensitivity analysis as a stress test of operating results used to
+  define action triggers: the rate levels at which management intervenes.
+  — *Design implication:* the scenario grid alone is not the deliverable; the
+  report also solves the exact **break-even rate** — the trigger level at which
+  the runner-up ties the winner — because that is the number a buyer acts on.
+
+- **Pellegrino, Gaudenzi and Zsidisin — "Mitigating foreign exchange risk
+  exposure with supply chain flexibility: A real option analysis"**, *Journal
+  of Business Logistics* (2024), doi:10.1111/jbl.12338
+  <https://onlinelibrary.wiley.com/doi/full/10.1111/jbl.12338>
+  — Models the decision to switch sourcing between suppliers as a function of
+  the exchange-rate level, pricing the flexibility to switch.
+  — *Design implication:* a winner-flip threshold is a well-defined decision
+  object in the sourcing literature. `open-docket` computes the deterministic
+  threshold exactly (linear landed cost in one rate, solved in `big.Rat`)
+  rather than the stochastic option value, which would need volatility inputs
+  the offline tool does not have.
+
+- **Springer — *Management and Control of Foreign Exchange Risk*** (break-even
+  exchange-rate derivation)
+  <https://link.springer.com/content/pdf/10.1007/978-94-009-1806-1.pdf>
+  — Derives break-even exchange rates for hedged versus unhedged positions,
+  treating the exchange rate as a cost of production to be managed.
+  — *Design implication:* the break-even entry reports the rate itself (USD
+  per unit of the shock currency), the multiplier on the current rate, and the
+  percentage shift with its direction, so the figure can be compared directly
+  with a quoted forward rate.
+
 
 ## Similar projects
 
@@ -256,6 +353,64 @@ single supplier that covers the RFQ, so a **heuristic** split is never worse
 than that supplier either — but it is not proven optimal, and the report says
 so rather than claiming otherwise.
 
+The local search runs from up to three starts: the realized naive set, the full
+supplier set, and the cheapest covering single supplier. The naive seed is what
+guarantees the award never loses to the baseline it reports, and the test suite
+carries a non-vacuous 13-supplier fixture for it: the walk from the full set
+consolidates onto a decoy supplier and gets stuck at 270.00, above the realized
+naive split of 220.00 that only the naive seed reaches. The fixture asserts both
+walks, so removing the seed fails the test rather than passing it vacuously.
+
+### BOM rollup: how fractional demand becomes an order quantity
+
+| Option | Verdict |
+| --- | --- |
+| Carry fractional quantities into the RFQ | Rejected. The RFQ `quantity` field is a strict positive integer, shared with every existing consumer; widening it to decimals would change a public format for one feature. |
+| Round to nearest | Rejected. Half the time it under-orders the demand the BOM just computed, which is the one error a procurement rollup must never make. |
+| Round down (floor) | Rejected. Systematically under-orders every fractional demand. |
+| Round up (ceiling), report the exact demand alongside | **Selected.** The buyer never under-orders; the stderr audit shows `622.08 kg -> 623`, so the ceiling is visible and auditable rather than hidden. |
+
+### BOM rollup: where wastage applies
+
+| Option | Verdict |
+| --- | --- |
+| One wastage rate per component, applied to the aggregated demand | Rejected. Marker efficiency is a property of the garment being cut; two garments sharing a fabric legitimately waste different fractions. |
+| Wastage per garment, applied before extending by quantity and summing | **Selected.** Matches the cost-sheet practice in the ApparelSearch and Weaverine sources, and lets a shared SKU carry different allowances per garment. |
+| Wastage baked into `per_unit` | Rejected. Hiding the allowance inside the consumption makes the cost sheet unauditable; the sources show it separately, so the format does too. |
+
+A shared component SKU must still declare one unit and one base consumption
+across garments: differing allowances are a cutting fact, differing consumption
+for the same SKU is a data error, and adding them silently would corrupt the
+rollup.
+
+### Fabric consumption: derived mass or declared amount
+
+| Option | Verdict |
+| --- | --- |
+| Always declare `per_unit` | Kept for trims and any length-based purchase, but it makes the buyer do the gsm arithmetic by hand — the error-prone step the tool exists to remove. |
+| Derive kilograms from `gsm × width_m × length_m / 1000` | **Selected** for fabric, per the marker-based formula in the sources. The three inputs are mill properties a buyer already has; the derivation is exact rational arithmetic. |
+| Support both on one component | Rejected. Ambiguous, exactly like `unit_price` plus `tiers` on a quote line. |
+
+The derivation yields mass, so a `fabric` component must declare `unit: kg`; a
+length-based fabric purchase is a `per_unit` component. The tool does not model
+shrinkage or dyeing loss — those belong in the declared wastage allowance.
+
+### Sensitivity: scenario grid or analytical break-even
+
+| Option | Verdict |
+| --- | --- |
+| Scenario grid only (±pct on FX and freight) | Kept, but insufficient alone: it answers "what happens inside my chosen range", not "where is the trigger level". |
+| Numerical search (bisection) for the crossing rate | Rejected. Landed cost is linear in any single rate, so the crossing has a closed form; a search would add iteration error to an exactly solvable equation. |
+| Analytical break-even in `big.Rat`, plus the grid | **Selected.** `k = 1 - (L_runner - L_winner) / (E_runner - E_winner)` is exact; the grid re-prices through the ranking engine so envelope and ranking can never disagree. |
+
+### Break-even: which rates move
+
+| Option | Verdict |
+| --- | --- |
+| Shock every non-base currency proportionally | Rejected for the break-even entry. Two quotes with the same currency mix scale together and never cross; the proportional shock cannot name the currency a buyer should hedge. |
+| Move one currency, hold every other rate | **Selected.** Each entry names the shock currency, the exact crossing rate and the shift direction — an actionable trigger for one hedging decision. The all-currency proportional shock remains available as the scenario grid's FX dimension. |
+| Report a crossing at a non-positive rate as a number | Rejected. A zero or negative rate is not a market state; the entry is marked unsolvable with the reason (identical exposures, or a crossing at or below zero). |
+
 ## Design implications, summarised
 
 1. **Compare landed cost, not unit price.** A cheap cell with a 500-unit MOQ
@@ -285,3 +440,16 @@ so rather than claiming otherwise.
 9. **Fixed per-order costs decide whether splitting pays.** The naive
    line-by-line split is reported next to the optimal award precisely so the
    difference is visible.
+10. **A BOM is a procurement proposal, not a planning engine.** Garment
+    quantities extend component consumption into gross demand; wastage is
+    explicit and per garment; fractional demand ceils to whole units with the
+    exact figure shown beside it. Netting, lot sizing and lead-time offsetting
+    stay out of scope.
+11. **A sensitivity report must name a trigger level.** The scenario grid shows
+    the chosen shock range; the analytical break-even rate — solved exactly in
+    one currency, every other rate held — is the number a buyer can hedge
+    against. An unsolvable crossing is explained, never printed as a rate.
+12. **Scenario figures and the ranking share one engine.** Every shocked
+    scenario is re-priced through the same code path as the baseline, so the
+    envelope can never disagree with what `compare` reports for the same
+    shocked inputs.

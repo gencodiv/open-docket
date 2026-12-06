@@ -7,15 +7,20 @@
 package main
 
 import (
+	"bytes"
 	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"gopkg.in/yaml.v3"
+
+	"github.com/gencodiv/open-docket/internal/bom"
 	"github.com/gencodiv/open-docket/internal/calc"
 	"github.com/gencodiv/open-docket/internal/examples"
 	"github.com/gencodiv/open-docket/internal/model"
+	"github.com/gencodiv/open-docket/internal/money"
 	"github.com/gencodiv/open-docket/internal/rates"
 	"github.com/gencodiv/open-docket/internal/render"
 )
@@ -26,15 +31,17 @@ const usageText = `open-docket — offline B2B RFQ comparison
 
 Usage:
   open-docket compare --rfq <rfq.yaml> --quotes <quotes.yaml> [flags]
-  open-docket example [--dir <dir>]
+  open-docket bom-to-rfq --bom <bom.yaml> [--out <rfq.yaml>]
+  open-docket example [--dir <dir>] [--variant legacy|tiers|bom]
   open-docket rates
   open-docket version
 
 Commands:
-  compare   Rank supplier quotes by landed cost (packs, MOQ, freight, currency).
-  example   Write a synthetic worked example (rfq.yaml, quotes.yaml, rates.yaml).
-  rates     Print the built-in offline exchange-rate snapshot.
-  version   Print the version.
+  compare     Rank supplier quotes by landed cost (packs, MOQ, freight, currency).
+  bom-to-rfq  Roll a garment bill of materials up to a component RFQ.
+  example     Write a synthetic worked example (legacy, tiers or bom variant).
+  rates       Print the built-in offline exchange-rate snapshot.
+  version     Print the version.
 compare flags:
   --rfq       Path to the RFQ YAML (required).
   --quotes    Path to the quotes YAML (required).
@@ -43,6 +50,12 @@ compare flags:
   --format    Output format: table (default), json, or csv.
   --verbose   Show a per-item breakdown in table output.
   --split     Also derive a multi-supplier split award (exact up to 12 suppliers, heuristic above).
+  --sensitivity  Also report FX and freight sensitivity (envelope, scenarios, break-even).
+  --fx-shock-pct      FX shock percentage for --sensitivity, 0-100 (default 10).
+  --freight-shock-pct Freight shock percentage for --sensitivity, 0-100 (default 20).
+bom-to-rfq flags:
+  --bom       Path to the BOM YAML (required).
+  --out       Optional path for the generated RFQ YAML (default: stdout).
 
 Run "open-docket compare --help" for full flag help.
 `
@@ -62,6 +75,8 @@ func run(args []string) error {
 	switch args[0] {
 	case "compare":
 		return runCompare(args[1:])
+	case "bom-to-rfq":
+		return runBOMToRFQ(args[1:])
 	case "example":
 		return runExample(args[1:])
 	case "rates":
@@ -87,11 +102,27 @@ func runCompare(args []string) error {
 	format := fs.String("format", "table", "output format: table, json, csv")
 	verbose := fs.Bool("verbose", false, "show per-item breakdown in table output")
 	split := fs.Bool("split", false, "also derive a multi-supplier split award (exact up to 12 suppliers, heuristic above)")
+	sensitivity := fs.Bool("sensitivity", false, "also report FX and freight sensitivity (envelope, scenarios, break-even)")
+	fxShock := fs.String("fx-shock-pct", "10", "FX shock percentage for --sensitivity, 0-100")
+	freightShock := fs.String("freight-shock-pct", "20", "freight shock percentage for --sensitivity, 0-100")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if *rfqPath == "" || *quotesPath == "" {
 		return fmt.Errorf("compare requires --rfq and --quotes")
+	}
+	if !*sensitivity {
+		for _, name := range []string{"fx-shock-pct", "freight-shock-pct"} {
+			set := false
+			fs.Visit(func(f *flag.Flag) {
+				if f.Name == name {
+					set = true
+				}
+			})
+			if set {
+				return fmt.Errorf("--%s requires --sensitivity", name)
+			}
+		}
 	}
 
 	rfq, err := model.LoadRFQ(*rfqPath)
@@ -113,12 +144,19 @@ func runCompare(args []string) error {
 		rfq.BaseCurrency = rates.Normalize(*base)
 	}
 
-	var res *calc.Result
-	if *split {
-		res, err = calc.CompareWithSplit(rfq, quotes, rt)
-	} else {
-		res, err = calc.Compare(rfq, quotes, rt)
+	opts := calc.PriceOptions{Split: *split}
+	if *sensitivity {
+		fx, err := money.Parse(*fxShock)
+		if err != nil {
+			return fmt.Errorf("--fx-shock-pct: %w", err)
+		}
+		fr, err := money.Parse(*freightShock)
+		if err != nil {
+			return fmt.Errorf("--freight-shock-pct: %w", err)
+		}
+		opts.Sensitivity = &calc.SensitivityOptions{FXShockPct: fx, FreightShockPct: fr}
 	}
+	res, err := calc.CompareWithOptions(rfq, quotes, rt, opts)
 	if err != nil {
 		return err
 	}
@@ -144,6 +182,60 @@ func runCompare(args []string) error {
 	return nil
 }
 
+// runBOMToRFQ rolls a garment bill of materials up to a component RFQ.
+//
+// The generated RFQ YAML goes to stdout, or to --out when given. The rollup
+// audit — exact demand versus the whole-unit order quantity — always goes to
+// stderr, so stdout stays pipeable into a file or another command.
+func runBOMToRFQ(args []string) error {
+	fs := flag.NewFlagSet("bom-to-rfq", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	bomPath := fs.String("bom", "", "path to BOM YAML")
+	out := fs.String("out", "", "optional path for the generated RFQ YAML (default: stdout)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *bomPath == "" {
+		return fmt.Errorf("bom-to-rfq requires --bom")
+	}
+
+	b, err := model.LoadBOM(*bomPath)
+	if err != nil {
+		return err
+	}
+	rfq, rollup, err := bom.Rollup(b)
+	if err != nil {
+		return err
+	}
+
+	var buf bytes.Buffer
+	enc := yaml.NewEncoder(&buf)
+	enc.SetIndent(2)
+	if err := enc.Encode(rfq); err != nil {
+		return err
+	}
+	if err := enc.Close(); err != nil {
+		return err
+	}
+
+	if *out != "" {
+		if err := os.WriteFile(*out, buf.Bytes(), 0o644); err != nil {
+			return err
+		}
+		fmt.Printf("wrote %s\n", *out)
+	} else {
+		if _, err := os.Stdout.Write(buf.Bytes()); err != nil {
+			return err
+		}
+	}
+
+	fmt.Fprintln(os.Stderr, "Component rollup (exact demand -> order quantity, rounded up):")
+	for _, c := range rollup {
+		fmt.Fprintf(os.Stderr, "  %-18s %14s %-4s -> %d\n", c.SKU, c.Demand.Trimmed(6), c.Unit, c.OrderQty)
+	}
+	return nil
+}
+
 // exampleFile is one synthetic file written by the `example` command.
 type exampleFile struct {
 	name    string
@@ -156,6 +248,7 @@ type exampleFile struct {
 var exampleVariants = map[string]func() []exampleFile{
 	"legacy": legacyExampleFiles,
 	"tiers":  tiersExampleFiles,
+	"bom":    bomExampleFiles,
 }
 
 func legacyExampleFiles() []exampleFile {
@@ -174,22 +267,42 @@ func tiersExampleFiles() []exampleFile {
 	}
 }
 
+// bomExampleFiles writes the BOM itself rather than an RFQ: the RFQ is
+// generated from it with bom-to-rfq, which is the workflow being demonstrated.
+func bomExampleFiles() []exampleFile {
+	return []exampleFile{
+		{"bom.yaml", examples.BOM},
+		{"quotes.yaml", examples.BOMQuotes},
+		{"rates.yaml", examples.Rates},
+	}
+}
+
 func runExample(args []string) error {
 	fs := flag.NewFlagSet("example", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	dir := fs.String("dir", ".", "directory to write the example files into")
-	variant := fs.String("variant", "legacy", "worked example to write: legacy (flat prices) or tiers (volume tiers, duty, insurance, split)")
+	variant := fs.String("variant", "legacy", "worked example to write: legacy (flat prices), tiers (volume tiers, duty, insurance, split) or bom (garment BOM rollup, sensitivity)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	build, ok := exampleVariants[*variant]
 	if !ok {
-		return fmt.Errorf("unknown variant %q (want legacy or tiers)", *variant)
+		return fmt.Errorf("unknown variant %q (want legacy, tiers or bom)", *variant)
 	}
 	if err := os.MkdirAll(*dir, 0o755); err != nil {
 		return err
 	}
-	return writeExampleFiles(*dir, build())
+	if err := writeExampleFiles(*dir, build()); err != nil {
+		return err
+	}
+	if *variant == "bom" {
+		fmt.Println("\nNow run: open-docket bom-to-rfq --bom bom.yaml --out rfq.yaml")
+		fmt.Println("Then:    open-docket compare --rfq rfq.yaml --quotes quotes.yaml --rates rates.yaml --split --sensitivity")
+		return nil
+	}
+	fmt.Println("\nNow run: open-docket compare --rfq rfq.yaml --quotes quotes.yaml --rates rates.yaml")
+	fmt.Println("Add --split to also derive a multi-supplier split award (exact up to 12 suppliers, heuristic above).")
+	return nil
 }
 
 // writeExampleFiles writes the example files into dir without ever
@@ -245,8 +358,6 @@ func writeExampleFiles(dir string, files []exampleFile) error {
 		created = append(created, path)
 		fmt.Printf("wrote %s\n", path)
 	}
-	fmt.Println("\nNow run: open-docket compare --rfq rfq.yaml --quotes quotes.yaml --rates rates.yaml")
-	fmt.Println("Add --split to also derive a multi-supplier split award (exact up to 12 suppliers, heuristic above).")
 	return nil
 }
 

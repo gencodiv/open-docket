@@ -56,6 +56,13 @@ sources and design decisions behind each rule.
 - **Split award** — `--split` compares the best single supplier against a
   multi-supplier split award (provably optimal up to 12 suppliers, local-search
   heuristic above), accounting for each supplier's per-order fixed costs.
+- **FX & freight sensitivity** — `--sensitivity` re-prices the comparison
+  under symmetric FX and freight shocks, reports the landed-cost envelope and
+  every scenario winner, and solves the **exact break-even exchange rate** at
+  which the runner-up ties the winner — analytically, in `big.Rat`.
+- **Garment BOM rollup** — `bom-to-rfq` explodes a garment bill of materials
+  (fabric gsm × width × marker length, per-piece consumption, wastage
+  allowances) into a component RFQ that `compare` consumes directly.
 - **Freight** — a per-quote freight amount, with an optional separate
   `freight_currency`.
 - **Explicit currency** — every quote declares its currency (ISO 4217); rates
@@ -282,6 +289,68 @@ to be replaced with the rates that apply to your deal. Pass your own with
 quote uses a currency with no known rate, `open-docket` fails with a clear
 message rather than silently guessing.
 
+### BOM — `bom.yaml` (for `bom-to-rfq`)
+
+A bill of materials lists the garments to produce and the components each one
+consumes. `bom-to-rfq` rolls it up into the component RFQ that `compare`
+consumes — no hand-copying of quantities.
+
+```yaml
+id: BOM-2026-001
+title: "Kids fleece programme"
+base_currency: USD
+garments:
+  - sku: HOODIE
+    quantity: 500
+    components:
+      - sku: FABRIC-FLEECE-320
+        unit: kg
+        fabric:                  # mass derived from mill properties
+          gsm: "320"             # grams per square metre
+          width_m: "1.8"         # usable roll width
+          length_m: "1.25"       # marker length per garment
+        wastage_pct: "8"
+      - sku: ZIPPER
+        unit: pcs
+        per_unit: "1"            # flat consumption per garment
+        wastage_pct: "2"
+```
+
+Rules, all enforced at load time:
+
+- A component declares its consumption in **exactly one** of two ways: a flat
+  `per_unit` amount in `unit`, or a `fabric` specification. Both is ambiguous;
+  neither is incomplete.
+- A fabric specification derives **kilograms**:
+  `gsm × width_m × length_m / 1000`, so `unit` must be `kg`. For a
+  length-based consumption, use `per_unit` instead.
+- `wastage_pct` is an exact decimal in `[0, 100]`, applied to the consumption
+  **per garment before** extending by the garment quantity. Two garments may
+  share a component SKU with different wastage allowances — marker efficiency
+  belongs to the garment being cut.
+- A component SKU shared across garments must declare the **same unit and the
+  same base consumption**; a mismatch is rejected rather than silently added.
+- Garment SKUs are unique, quantities are positive integers, and unknown keys
+  are rejected at every level, exactly as in the RFQ and quotes files.
+
+The rollup sums `garment quantity × consumption × (1 + wastage/100)` over all
+garments in exact rational arithmetic, then rounds **up** to a whole order
+quantity — the RFQ format counts integer units, and a buyer must never
+under-order a fractional demand. The exact demand is printed to stderr next to
+the rounded quantity, so the ceiling is auditable:
+
+```text
+Component rollup (exact demand -> order quantity, rounded up):
+  FABRIC-FLEECE-320          622.08 kg   -> 623
+  LABEL-WOVEN                   800 pcs  -> 800
+  RIB-CUFF                      378 m    -> 378
+  ZIPPER                        510 pcs  -> 510
+```
+
+The generated RFQ keeps the BOM's `id`, `title` and `base_currency`, and emits
+items in SKU order. It is a plain `rfq.yaml`: `compare` cannot tell it apart
+from a hand-written one.
+
 ## How it computes
 
 For each quote, for each RFQ item:
@@ -363,6 +432,54 @@ that actually receives a line. A supplier that ends up with no lines is never
 opened, so it is never charged. Comparing it with the award is the point of the
 feature — a line-by-line split often loses once per-order freight is counted.
 
+## FX & freight sensitivity
+
+`--sensitivity` answers the question a single-rate comparison cannot: *how
+much may rates and freight move before the winner changes?* It adds three
+things to the report, in every output format.
+
+```bash
+open-docket compare --rfq rfq.yaml --quotes quotes.yaml --sensitivity \
+  --fx-shock-pct 10 --freight-shock-pct 20
+```
+
+Both shock percentages default to `10` and `20`, must lie in `[0, 100]`, and
+require `--sensitivity`. The sweep is symmetric: each shock is applied at
+`-pct`, `0` and `+pct`.
+
+**Envelope.** For every compliant quote, the landed cost at each shock alone
+and the minimum/maximum across all nine combined scenarios. An FX shock
+revalues every currency except the base currency; a freight shock scales every
+quote's freight amount. Each scenario is re-priced through the same engine the
+ranking uses, so a scenario figure is exactly what `compare` reports for the
+shocked rates and freight — the envelope can never disagree with the ranking.
+
+**Scenarios.** The 3 × 3 grid of FX and freight shocks, each with its winner,
+winning cost, margin over the runner-up, and whether the winner changed.
+
+**Break-even.** The analytical answer to "which rate flips the winner?". For
+the winner and each runner-up, and for every currency either of them is
+exposed to, the report solves the crossing exactly. With `k` the multiplier on
+one currency's rate and `E` the base-currency value of a quote's parts
+denominated in it, a quote's landed cost is `L - E + E·k` — linear in `k`.
+Setting two quotes equal gives
+
+```text
+k = 1 - (L_runner - L_winner) / (E_runner - E_winner)
+```
+
+computed in `big.Rat`, never searched for. Only that one currency moves; every
+other rate is held. The report gives the multiplier, the break-even rate (USD
+per unit of the shock currency, since the table is USD-anchored), the percentage
+shift from the current rate, and its direction. When no positive rate can flip
+the pair — equal exposures, or a crossing at a non-positive rate — the entry
+says why instead of inventing a number.
+
+Break-even entries are per runner-up, so a comparison with three compliant
+quotes reports two pairs. The scenario grid and the break-even solve answer
+different questions: the grid shows what happens inside the shock range you
+chose; the break-even rate is the exact trigger level, wherever it lies.
+
 ## Worked example: tiers, duty and split award
 
 `open-docket example --variant tiers` writes a second synthetic example.
@@ -428,22 +545,96 @@ cost is freight + fixed insurance + clearance.
 The naive split is *worse* than the best single supplier, while the optimal
 split is better. That gap is exactly what per-order fixed costs decide.
 
+## Worked example: garment BOM, rollup and FX break-even
+
+`open-docket example --variant bom` writes a garment programme, supplier
+quotes for the components, and the rates snapshot. Every number below is
+derived by hand from those files.
+
+```bash
+open-docket example --dir ./demo-bom --variant bom
+cd demo-bom
+open-docket bom-to-rfq --bom bom.yaml --out rfq.yaml
+open-docket compare --rfq rfq.yaml --quotes quotes.yaml --rates rates.yaml \
+  --split --sensitivity
+```
+
+**Rollup.** 500 hoodies + 300 joggers = 800 garments. Rates: 1 EUR = 1.08 USD.
+
+| Component | Consumption per garment | Wastage | Exact demand | Order |
+| --- | --- | --- | --- | --- |
+| `FABRIC-FLEECE-320` | `320 × 1.8 × 1.25 / 1000 = 0.72 kg` | 8% → `0.7776 kg` | `0.7776 × 800 = 622.08 kg` | **623 kg** (ceiling) |
+| `RIB-CUFF` | `0.45 m` | 5% → `0.4725 m` | `0.4725 × 800 = 378 m` | **378 m** |
+| `LABEL-WOVEN` | `1 pc` | — | `800 pcs` | **800 pcs** |
+| `ZIPPER` (hoodie only) | `1 pc` | 2% → `1.02 pcs` | `1.02 × 500 = 510 pcs` | **510 pcs** |
+
+**Ranking.**
+
+- **EuroFabric** — EUR, FOB, freight `155`:
+  goods `623 × 4.00 + 800 × 0.10 + 378 × 1.50 + 510 × 0.60`
+  `= 2492 + 80 + 567 + 306 = 3445.00 EUR`; `+ 155` freight `= 3600.00 EUR`
+  `× 1.08` = **`3888.00 USD`**.
+- **USATrim** — USD, DDP, freight `0`:
+  goods `623 × 4.50 + 800 × 0.12 + 378 × 1.25 + 510 × 0.80`
+  `= 2803.50 + 96 + 472.50 + 408` = **`3780.00 USD`**.
+
+USATrim wins by `108.00 USD`.
+
+**Split award.** Per-item base costs are the goods above (no duty or
+insurance); EuroFabric's fixed cost is `155 × 1.08 = 167.40`. The cheapest
+assignment buys fabric, labels and zippers from EuroFabric
+(`2691.36 + 86.40 + 330.48`) and rib from USATrim (`472.50`):
+
+- Optimal `{EuroFabric, USATrim}`: `167.40 + 2691.36 + 86.40 + 330.48 + 472.50`
+  = **`3748.14`** → savings **`31.86`** over the best single supplier.
+- Orders: EuroFabric `3108.24 + 167.40 = 3275.64`, USATrim `472.50`.
+
+**Sensitivity (FX ±10%, freight ±20%).** EuroFabric's landed cost is
+`(3445 + 155 × (1 + freight shock)) × 1.08 × (1 + FX shock)`; USATrim is
+`3780.00` in every scenario (base currency, no freight).
+
+- Envelope: FX alone `3499.20 .. 4276.80`; freight alone `3854.52 .. 3921.48`;
+  combined `3469.07 .. 4313.63` (exactly `3469.068 .. 4313.628` in JSON).
+- EuroFabric wins the three `fx -10%` scenarios (`3469.07`, `3499.20`,
+  `3529.33`); USATrim holds the other six.
+
+**FX break-even.** USATrim has no non-USD exposure; EuroFabric's whole
+`3888.00` is EUR-denominated. The crossing multiplier is
+
+```text
+k = 1 - (3888 - 3780) / 3888 = 1 - 108/3888 = 35/36 ≈ 0.972222
+```
+
+so EUR must fall from `1.08` to `1.08 × 35/36 =` **`1.05 USD`** — a shift of
+`-100/36 = -2.7778%` (weaken). At exactly `1.05`, EuroFabric is
+`3600 × 1.05 = 3780.00` and ties USATrim; any weaker EUR flips the winner.
+You can verify the tie through the public interface with a rates override:
+
+```bash
+printf 'rates:\n  EUR: "1.05"\n' > rates-be.yaml
+open-docket compare --rfq rfq.yaml --quotes quotes.yaml --rates rates-be.yaml
+# both quotes land at 3780.00 USD
+```
+
 ## Command reference
 
 ```text
 open-docket compare --rfq <rfq.yaml> --quotes <quotes.yaml> [flags]
-open-docket example [--dir <dir>]
+open-docket bom-to-rfq --bom <bom.yaml> [--out <rfq.yaml>]
+open-docket example [--dir <dir>] [--variant legacy|tiers|bom]
 open-docket rates
 open-docket version
 ```
 
-`example` writes `rfq.yaml`, `quotes.yaml` and `rates.yaml` into the target
-directory. It refuses to overwrite anything that already exists at those
-paths — including symlinks — and fails without leaving a partially written
-directory, so re-running it never clobbers your files. Point it at a fresh
-directory (the Quick start's `./demo` is new), or remove the old files first.
-`--variant legacy` (the default) writes the flat-price example;
-`--variant tiers` writes the volume-tier, duty and split example.
+`example` writes the worked-example files into the target directory. It refuses
+to overwrite anything that already exists at those paths — including symlinks —
+and fails without leaving a partially written directory, so re-running it never
+clobbers your files. Point it at a fresh directory (the Quick start's `./demo`
+is new), or remove the old files first. `--variant legacy` (the default) writes
+the flat-price example; `--variant tiers` writes the volume-tier, duty and
+split example; both write `rfq.yaml`, `quotes.yaml` and `rates.yaml`.
+`--variant bom` writes `bom.yaml`, `quotes.yaml` and `rates.yaml` — generate the
+RFQ from the BOM with `bom-to-rfq`.
 
 `compare` flags:
 
@@ -455,7 +646,22 @@ directory (the Quick start's `./demo` is new), or remove the old files first.
 --format    table (default) | json | csv
 --verbose   Show a per-item breakdown in table output
 --split     Also derive a multi-supplier split award (exact up to 12 suppliers, heuristic above)
+--sensitivity        Also report FX and freight sensitivity (envelope, scenarios, break-even)
+--fx-shock-pct       FX shock percentage for --sensitivity, 0-100 (default 10)
+--freight-shock-pct  Freight shock percentage for --sensitivity, 0-100 (default 20)
 ```
+
+`bom-to-rfq` flags:
+
+```text
+--bom       Path to the BOM YAML (required)
+--out       Optional path for the generated RFQ YAML (default: stdout)
+```
+
+The generated RFQ goes to stdout unless `--out` is given, so
+`bom-to-rfq --bom bom.yaml > rfq.yaml` works. The rollup audit (exact demand
+versus rounded order quantity) always goes to stderr, keeping stdout pure YAML.
+`--out` writes the file directly and prints a `wrote <path>` line.
 
 ### JSON output
 
@@ -506,15 +712,23 @@ Everything added in this release is optional and additive.
   appended: per-line `duty_rate_pct`, `duty`, `duty_base`, `tiered`,
   `tier_min_qty`, `no_tier`; per-quote `insurance`, `duty`, `clearance`, their
   currencies and base amounts, and a `landed_cost_breakdown` object. `split` is
-  absent unless requested.
+  absent unless requested; `sensitivity` is absent unless `--sensitivity` is
+  given.
 - **CSV.** The original nine columns keep their positions and values. Five
   breakdown columns are appended after `flags`; `tiers` and the `split_*`
   columns are appended only when present. The split block ends with
   `split_feasible` and `split_method` (`exact`, `heuristic` or `infeasible`),
   and an infeasible split leaves `split_total_landed_cost` and `split_savings`
-  empty rather than reporting `0.00`.
-- **API.** `calc.Compare` keeps its signature and behaviour. `calc.CompareWithSplit`
-  is new.
+  empty rather than reporting `0.00`. The sensitivity block (`sens_*`,
+  `fx_*_landed_cost`, `freight_*_landed_cost`, `break_even_*`) is appended only
+  with `--sensitivity`; a non-compliant quote's envelope cells stay empty, and
+  a negative `break_even_shift_pct` is prefixed with `'` by the formula-
+  injection guard, so it imports as text.
+- **API.** `calc.Compare` keeps its signature and behaviour.
+  `calc.CompareWithSplit` is new. `calc.CompareWithOptions` carries the split
+  flag, an exact freight scale and the sensitivity options; the zero options
+  price exactly as `Compare`. `bom-to-rfq` is a new command and changes no
+  existing format: its output is an ordinary RFQ file.
 
 ## Limitations
 
@@ -536,6 +750,19 @@ Everything added in this release is optional and additive.
   heuristic` plus the `split-heuristic` flag, is never labelled optimal, and is
   not guaranteed optimal. It is never worse than the best single supplier,
   because the search starts there, but it may miss a cheaper combination.
+- **BOM rollup is single-level and gross.** Garments consume components
+  directly; sub-assemblies, phantom items, inventory netting, open-order
+  netting and lead-time offsetting are out of scope. The output is gross
+  procurement demand, rounded up to whole units — fractional kilograms are
+  ceiled, never carried into the RFQ as decimals.
+- **Fabric derivation is mass-based.** `fabric` derives kilograms from gsm,
+  width and marker length; it does not model shrinkage, dyeing loss or
+  size-ratio weighting beyond the wastage allowance you declare. A
+  length-based fabric purchase uses `per_unit` instead.
+- **Break-even moves one currency at a time.** Each entry holds every other
+  rate fixed; correlated cross-rate moves are not modelled. The scenario grid
+  shocks all non-base currencies together, which is a different question from
+  the single-currency trigger level.
 - **Rates are offline and illustrative.** The built-in snapshot is not market
   data; supply `--rates` for a real deal.
 
@@ -547,7 +774,8 @@ cmd/open-docket/     CLI entry point and command dispatch
 internal/
   money/             exact decimal arithmetic
   rates/             USD-anchored exchange-rate table
-  model/             YAML types and loaders
+  model/             YAML types and loaders (RFQ, quotes, rates, BOM)
+  bom/               garment BOM rollup to a component RFQ
   calc/              the landed-cost comparison engine
   render/            table / JSON / CSV output
   examples/          embedded synthetic worked example
