@@ -295,3 +295,24 @@ func TestExampleRejectsUnknownVariant(t *testing.T) {
 		t.Errorf("error %q does not mention the unknown variant", err)
 	}
 }
+
+// TestCompareRejectsOmittedTierMinQty verifies the CLI surfaces an omitted
+// tier min_qty as a validation error. main turns any error from run into exit
+// status 2, so this is the exit-2 path.
+func TestCompareRejectsOmittedTierMinQty(t *testing.T) {
+	dir := t.TempDir()
+	rfqPath := filepath.Join(dir, "rfq.yaml")
+	quotesPath := filepath.Join(dir, "quotes.yaml")
+	writeFile(t, rfqPath, "id: R\nbase_currency: USD\nitems:\n  - sku: X\n    quantity: 10\n")
+	writeFile(t, quotesPath,
+		"quotes:\n  - supplier: A\n    currency: USD\n    freight: \"0\"\n    items:\n"+
+			"      - sku: X\n        tiers:\n          - unit_price: \"1.00\"\n")
+
+	err := run([]string{"compare", "--rfq", rfqPath, "--quotes", quotesPath})
+	if err == nil {
+		t.Fatal("expected a validation error for an omitted tier min_qty, got none")
+	}
+	if !strings.Contains(err.Error(), "missing min_qty") {
+		t.Errorf("error %q does not mention the missing min_qty", err)
+	}
+}

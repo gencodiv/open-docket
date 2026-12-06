@@ -341,9 +341,13 @@ func TestSplitUsesExactSolverAtTheLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if overLimit.Split.Exact || overLimit.Split.Solver != SolverGreedy {
+	if overLimit.Split.Exact || overLimit.Split.Solver != SolverHeuristic {
 		t.Errorf("at %d suppliers: solver = %q exact = %v, want %q and false",
-			ExactSplitSupplierLimit+1, overLimit.Split.Solver, overLimit.Split.Exact, SolverGreedy)
+			ExactSplitSupplierLimit+1, overLimit.Split.Solver, overLimit.Split.Exact, SolverHeuristic)
+	}
+	if overLimit.Split.Method != MethodHeuristic {
+		t.Errorf("at %d suppliers: method = %q, want %q",
+			ExactSplitSupplierLimit+1, overLimit.Split.Method, MethodHeuristic)
 	}
 	if !hasFlagStr(overLimit.Split.Flags, FlagSplitNotExact) {
 		t.Errorf("flags = %v, want %s", overLimit.Split.Flags, FlagSplitNotExact)
@@ -415,4 +419,208 @@ func TestSplitRespectsTierSelection(t *testing.T) {
 	if got := s.SplitCost.String(2); got != "19810.00" {
 		t.Errorf("split cost = %s, want 19810.00", got)
 	}
+}
+
+// TestNaiveSplitIgnoresUnusedSuppliers is the regression test for a naive
+// baseline that charged a per-order fixed cost to every supplier in the quotes
+// file, including the ones that ended up with no lines.
+//
+// One RFQ item, two suppliers. "Cheap" wins the line outright, so "Pricey" is
+// never opened and must not be charged its 5000 of freight:
+//
+//	Cheap   freight    0  A 1.00   goods 10   total   10
+//	Pricey  freight 5000  A 2.00   goods 20   total 5020
+//
+// naive = 10.00, not 5010.00.
+func TestNaiveSplitIgnoresUnusedSuppliers(t *testing.T) {
+	rfq := &model.RFQ{
+		ID:           "R",
+		BaseCurrency: "USD",
+		Items:        []model.RFQItem{{SKU: "A", Quantity: 10}},
+	}
+	quotes := []model.Quote{
+		{Supplier: "Cheap", Currency: "USD", Freight: "0", Items: []model.QuoteItem{
+			{SKU: "A", UnitPrice: "1.00"}}},
+		{Supplier: "Pricey", Currency: "USD", Freight: "5000", Items: []model.QuoteItem{
+			{SKU: "A", UnitPrice: "2.00"}}},
+	}
+	res, err := CompareWithSplit(rfq, quotes, rates.Builtin())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := res.Split
+	if !s.Feasible {
+		t.Fatal("split should be feasible")
+	}
+	if got := s.NaiveSplitCost.String(2); got != "10.00" {
+		t.Errorf("naive split cost = %s, want 10.00 (the unused supplier must not be charged)", got)
+	}
+	if got := s.SplitCost.String(2); got != "10.00" {
+		t.Errorf("split cost = %s, want 10.00", got)
+	}
+	if len(s.Orders) != 1 || s.Orders[0].Supplier != "Cheap" {
+		t.Fatalf("orders = %+v, want one order for Cheap", s.Orders)
+	}
+}
+
+// anchorQuotes builds the 13-supplier fixture used by the heuristic tests.
+//
+//	S00      freight 1000  A 1.00   B 1.00     -> 1020  (best single supplier)
+//	S01      freight 1000  A 1.00   (no B)
+//	S02      freight 1000  (no A)   B 1.00
+//	S03..S12 freight    0  A 200.00 B 200.00   -> 4000  (low-freight anchors)
+//
+// A prune-only walk started from the naive assignment removes S00 first —
+// dropping it lowers the charged fixed cost from 3000 to 2000 — and then gets
+// stuck: S01 and S02 are both required for coverage, and every other removal
+// lands on exactly the same 2020.00. It never re-opens S00, because pruning can
+// only remove. Starting the same search from the best single supplier finds the
+// 1020.00 award.
+func anchorQuotes() []model.Quote {
+	quotes := []model.Quote{
+		{Supplier: "S00", Currency: "USD", Freight: "1000", Items: []model.QuoteItem{
+			{SKU: "A", UnitPrice: "1.00"}, {SKU: "B", UnitPrice: "1.00"}}},
+		{Supplier: "S01", Currency: "USD", Freight: "1000", Items: []model.QuoteItem{
+			{SKU: "A", UnitPrice: "1.00"}}},
+		{Supplier: "S02", Currency: "USD", Freight: "1000", Items: []model.QuoteItem{
+			{SKU: "B", UnitPrice: "1.00"}}},
+	}
+	for i := 3; i <= 12; i++ {
+		quotes = append(quotes, model.Quote{
+			Supplier: fmt.Sprintf("S%02d", i),
+			Currency: "USD",
+			Freight:  "0",
+			Items: []model.QuoteItem{
+				{SKU: "A", UnitPrice: "200.00"}, {SKU: "B", UnitPrice: "200.00"}},
+		})
+	}
+	return quotes
+}
+
+// TestHeuristicBeatsPruneOnlyAboveTheExactLimit is the regression test for a
+// heuristic that only ever removed suppliers from the naive assignment. Above
+// ExactSplitSupplierLimit that walk returns 2020.00 here, while the true award
+// is the 1020.00 single-supplier split.
+func TestHeuristicBeatsPruneOnlyAboveTheExactLimit(t *testing.T) {
+	if len(anchorQuotes()) <= ExactSplitSupplierLimit {
+		t.Fatalf("fixture must exceed the exact limit of %d suppliers", ExactSplitSupplierLimit)
+	}
+	res, err := CompareWithSplit(splitRFQ(), anchorQuotes(), rates.Builtin())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := res.Split
+	if !s.Feasible {
+		t.Fatal("split should be feasible")
+	}
+	if s.Exact || s.Method != MethodHeuristic {
+		t.Fatalf("solver = %q method = %q exact = %v, want the heuristic",
+			s.Solver, s.Method, s.Exact)
+	}
+	if got := s.SplitCost.String(2); got != "1020.00" {
+		t.Errorf("split cost = %s, want 1020.00 (the prune-only walk gets stuck at 2020.00)", got)
+	}
+	if s.SplitCost.Cmp(s.SingleBestCost) > 0 {
+		t.Errorf("heuristic split %s must never cost more than the best single supplier %s",
+			s.SplitCost.String(2), s.SingleBestCost.String(2))
+	}
+	assertOrdersSumToSplitCost(t, s)
+}
+
+// addOneQuotes builds a 13-supplier fixture whose best single supplier is not
+// the award.
+//
+//	S00      freight 100  A 1.00   B 100.00   -> 1110
+//	S01      freight   0  A 50.00  B 1.00     ->  510  (best single supplier)
+//	S02..S12 freight 100  A 60.00  B 60.00    -> 1300
+//
+// {S00, S01} = 100 + 0 + min(10, 500) + min(1000, 10) = 120.00, which the search
+// can only reach from the best single supplier by OPENING a purchase order —
+// a move a prune-only walk cannot make.
+func addOneQuotes() []model.Quote {
+	quotes := []model.Quote{
+		{Supplier: "S00", Currency: "USD", Freight: "100", Items: []model.QuoteItem{
+			{SKU: "A", UnitPrice: "1.00"}, {SKU: "B", UnitPrice: "100.00"}}},
+		{Supplier: "S01", Currency: "USD", Freight: "0", Items: []model.QuoteItem{
+			{SKU: "A", UnitPrice: "50.00"}, {SKU: "B", UnitPrice: "1.00"}}},
+	}
+	for i := 2; i <= 12; i++ {
+		quotes = append(quotes, model.Quote{
+			Supplier: fmt.Sprintf("S%02d", i),
+			Currency: "USD",
+			Freight:  "100",
+			Items: []model.QuoteItem{
+				{SKU: "A", UnitPrice: "60.00"}, {SKU: "B", UnitPrice: "60.00"}},
+		})
+	}
+	return quotes
+}
+
+// TestHeuristicOpensLowFreightAnchor verifies the local search can add a
+// supplier, not only remove one, so a low-freight anchor outside the best
+// single supplier's set is still found.
+func TestHeuristicOpensLowFreightAnchor(t *testing.T) {
+	res, err := CompareWithSplit(splitRFQ(), addOneQuotes(), rates.Builtin())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := res.Split
+	if !s.Feasible {
+		t.Fatal("split should be feasible")
+	}
+	if got := s.SingleBestSupplier; got != "S01" {
+		t.Fatalf("best single supplier = %q, want S01", got)
+	}
+	if got := s.SplitCost.String(2); got != "120.00" {
+		t.Errorf("split cost = %s, want 120.00 (opening S00 alongside S01)", got)
+	}
+	if len(s.Orders) != 2 {
+		t.Fatalf("got %d orders, want 2", len(s.Orders))
+	}
+	assertOrdersSumToSplitCost(t, s)
+}
+
+// TestSplitSolvesBeyondSixtyTwoSuppliers is the regression test for the
+// bitmask ceiling that reported any quotes file with more than 62 suppliers as
+// infeasible and provably optimal at the same time.
+func TestSplitSolvesBeyondSixtyTwoSuppliers(t *testing.T) {
+	const n = 63
+	quotes := make([]model.Quote, 0, n)
+	// One cheap, freight-free supplier plus 62 expensive ones, so the award is
+	// a genuine single-supplier split and the search has to prune hard.
+	quotes = append(quotes, model.Quote{
+		Supplier: "S00", Currency: "USD", Freight: "0", Items: []model.QuoteItem{
+			{SKU: "A", UnitPrice: "2.00"}, {SKU: "B", UnitPrice: "2.00"}}})
+	for i := 1; i < n; i++ {
+		quotes = append(quotes, model.Quote{
+			Supplier: fmt.Sprintf("S%02d", i),
+			Currency: "USD",
+			Freight:  "500",
+			Items: []model.QuoteItem{
+				{SKU: "A", UnitPrice: "40.00"}, {SKU: "B", UnitPrice: "40.00"}},
+		})
+	}
+
+	res, err := CompareWithSplit(splitRFQ(), quotes, rates.Builtin())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := res.Split
+	if !s.Feasible {
+		t.Fatalf("split must be feasible at %d suppliers, got flags %v", n, s.Flags)
+	}
+	if s.Exact {
+		t.Error("award at 63 suppliers must not claim to be provably optimal")
+	}
+	if s.Method != MethodHeuristic {
+		t.Errorf("method = %q, want %q", s.Method, MethodHeuristic)
+	}
+	if len(s.Orders) != 1 || s.Orders[0].Supplier != "S00" {
+		t.Fatalf("orders = %+v, want one order for S00", s.Orders)
+	}
+	// goods 20 + 20, no freight.
+	if got := s.SplitCost.String(2); got != "40.00" {
+		t.Errorf("split cost = %s, want 40.00", got)
+	}
+	assertOrdersSumToSplitCost(t, s)
 }

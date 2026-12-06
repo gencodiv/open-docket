@@ -151,8 +151,9 @@ trace every rule back to a source rather than to an arbitrary choice.
 
 ### Split award and fixed per-order costs
 
-- **Goossens, Janssen, Woeginger — "Optimal supplier choice with discounting"**
-  (University of Groningen)
+- **Goldengorin, Keane, Kuzmenko and Tso — "Optimal supplier choice with
+  discounting"**, *Journal of the Operational Research Society* 62(4), 690–699
+  (2011), doi:10.1057/jors.2009.164
   <https://pure.rug.nl/ws/portalfiles/portal/145911994/Optimal_supplier_choice_with_discounting.pdf>
   — Frames the buyer's decision problem as reallocating demand across suppliers
   at minimum cost, and states that the task "is often complicated by two
@@ -238,7 +239,7 @@ tariff-rate quotas and preferential-origin rates are out of scope.
 | Greedy per line: each item from its cheapest supplier | Rejected as the award, **kept as a reported baseline** (`naive_split_total_landed_cost`). It ignores per-order fixed costs and can lose to a single supplier. |
 | Exhaustive subset evaluation | **Selected** for up to 12 suppliers (4096 subsets). Provably optimal, and the search is small enough to be exact and fast. |
 | Mixed-integer program | Rejected. Requires a solver dependency, which contradicts the zero-dependency, fully offline design. |
-| Deterministic local search (prune from naive) | **Selected** above 12 suppliers, reported as `greedy-prune` with the `split-heuristic` flag so the result is never mistaken for optimal. |
+| Deterministic local search (close, open and swap purchase orders, from the naive assignment and from the best single supplier) | **Selected** above 12 suppliers, reported as `local-search` with `method: heuristic` and the `split-heuristic` flag so the result is never mistaken for optimal. |
 
 Within a fixed supplier set, the per-item assignment is a plain argmin: fixed
 costs do not depend on which of the chosen suppliers gets which line, so
@@ -246,9 +247,14 @@ minimising each line independently minimises the total. That is what makes
 exhaustive evaluation over subsets sufficient rather than over assignments.
 
 Ties are broken deterministically: fewer purchase orders first, then the
-lexicographically smallest sorted supplier-name list. The single-supplier award
-is one of the evaluated subsets, so an exact split can never cost more than the
-best single supplier.
+lexicographically smallest sorted supplier-name list.
+
+The single-supplier award is one of the evaluated subsets, so an **exact** split
+can never cost more than the best single supplier. Above 12 suppliers the
+guarantee is different in kind: the local search also starts from the cheapest
+single supplier that covers the RFQ, so a **heuristic** split is never worse
+than that supplier either — but it is not proven optimal, and the report says
+so rather than claiming otherwise.
 
 ## Design implications, summarised
 

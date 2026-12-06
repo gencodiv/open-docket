@@ -13,6 +13,7 @@ import (
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/gencodiv/open-docket/internal/calc"
@@ -172,15 +173,21 @@ func renderVerbose(b *strings.Builder, res *calc.Result) {
 }
 
 // renderSplit writes the multi-supplier award section.
+//
+// The heading and the award label tell the reader how the award was found. An
+// exact award is called optimal; a heuristic one never is, because the local
+// search behind it is not proven to find the optimum; an infeasible one prints
+// no award figure at all rather than a misleading 0.00.
 func renderSplit(b *strings.Builder, res *calc.Result) {
 	s := res.Split
-	fmt.Fprintf(b, "\nSplit award (%s solver", s.Solver)
-	if s.Exact {
-		fmt.Fprintf(b, ", provably optimal")
-	} else {
-		fmt.Fprintf(b, ", heuristic — not guaranteed optimal")
+	switch {
+	case !s.Feasible:
+		fmt.Fprintf(b, "\nSplit award (infeasible):\n")
+	case s.Exact:
+		fmt.Fprintf(b, "\nSplit award (%s solver, provably optimal):\n", s.Solver)
+	default:
+		fmt.Fprintf(b, "\nSplit award (%s heuristic — not guaranteed optimal):\n", s.Solver)
 	}
-	fmt.Fprintf(b, "):\n")
 
 	if s.SingleBestSupplier != "" {
 		fmt.Fprintf(b, "  Best single supplier:   %s  %s %s\n",
@@ -188,15 +195,21 @@ func renderSplit(b *strings.Builder, res *calc.Result) {
 	} else {
 		fmt.Fprintf(b, "  Best single supplier:   none (no single quote prices every item)\n")
 	}
-	if s.Feasible {
+	switch {
+	case s.Feasible && s.Exact:
 		fmt.Fprintf(b, "  Optimal split award:    %s %s (%d purchase order(s))\n",
 			s.SplitCost.String(moneyDecimals), res.BaseCurrency, len(s.Orders))
+	case s.Feasible:
+		fmt.Fprintf(b, "  Heuristic split award:  %s %s (%d purchase order(s))\n",
+			s.SplitCost.String(moneyDecimals), res.BaseCurrency, len(s.Orders))
+	default:
+		fmt.Fprintf(b, "  Split award:            infeasible — no combination of suppliers prices every item\n")
+	}
+	if s.Feasible {
 		fmt.Fprintf(b, "  Naive line-by-line:     %s %s\n",
 			s.NaiveSplitCost.String(moneyDecimals), res.BaseCurrency)
 		fmt.Fprintf(b, "  Savings vs best single: %s %s\n",
 			s.Savings.String(moneyDecimals), res.BaseCurrency)
-	} else {
-		fmt.Fprintf(b, "  Optimal split award:    infeasible — no combination of suppliers prices every item\n")
 	}
 	if s.Recommended != "" {
 		fmt.Fprintf(b, "  Recommendation:         %s\n", s.Recommended)
@@ -393,7 +406,8 @@ func CSV(res *calc.Result) ([]byte, error) {
 	if split {
 		header = append(header,
 			"split_recommended", "split_total_landed_cost", "split_savings",
-			"split_order_items", "split_order_cost")
+			"split_order_items", "split_order_cost",
+			"split_feasible", "split_method")
 	}
 	if err := w.Write(header); err != nil {
 		return nil, err
@@ -432,11 +446,14 @@ func CSV(res *calc.Result) ([]byte, error) {
 		}
 		if split {
 			s := res.Split
-			row = append(row,
-				s.Recommended,
-				s.SplitCost.String(moneyDecimals),
-				s.Savings.String(moneyDecimals),
-			)
+			// An infeasible split has no award, so its cost and savings cells
+			// stay empty. Printing 0.00 there would read as a free award.
+			cost, savings := "", ""
+			if s.Feasible {
+				cost = s.SplitCost.String(moneyDecimals)
+				savings = s.Savings.String(moneyDecimals)
+			}
+			row = append(row, s.Recommended, cost, savings)
 			if o, ok := orderBySupplier[q.Supplier]; ok {
 				row = append(row,
 					csvSafe(strings.Join(orderSKUs(o), ";")),
@@ -444,6 +461,7 @@ func CSV(res *calc.Result) ([]byte, error) {
 			} else {
 				row = append(row, "", "")
 			}
+			row = append(row, strconv.FormatBool(s.Feasible), s.Method)
 		}
 		if err := w.Write(row); err != nil {
 			return nil, err
@@ -486,20 +504,71 @@ func rankCSV(q calc.QuoteResult) string {
 	return fmt.Sprintf("%d", q.Rank)
 }
 
-// csvSafe neutralises spreadsheet formula injection for a text cell. Cells
-// that a spreadsheet would otherwise interpret as a formula (a leading "=",
-// "+", "-", "@", tab or carriage return) are prefixed with a single quote so
-// they render as literal text. Numeric cells never pass through here, so
-// numeric exports are unchanged.
+// csvSafe neutralises spreadsheet formula injection for a text cell.
+//
+// A spreadsheet treats a cell as a formula when its first significant character
+// is a formula initiator, and several of them normalise Unicode first, so a
+// full-width "＝" evaluates exactly like "=". Leading whitespace and control
+// characters are skipped by the spreadsheet before it decides, which means a
+// cell such as " =1+1" or "\t@SUM(A1)" is just as dangerous as one that opens
+// with the initiator directly. Those cells are prefixed with a single quote so
+// they render as literal text.
+//
+// A cell that opens with a tab, carriage return or line feed is prefixed even
+// when no initiator follows: those characters are stripped on import, so the
+// text after them becomes the effective cell content.
+//
+// Numeric cells never pass through here, so numeric exports are unchanged.
 func csvSafe(s string) string {
 	if s == "" {
 		return s
 	}
-	switch s[0] {
-	case '=', '+', '-', '@', '\t', '\r':
-		return "'" + s
+	rs := []rune(s)
+	for _, r := range rs {
+		if isFormulaInitiator(r) {
+			return "'" + s
+		}
+		if !isIgnorablePrefix(r) {
+			break
+		}
+		if r == '\t' || r == '\r' || r == '\n' {
+			return "'" + s
+		}
 	}
 	return s
+}
+
+// isFormulaInitiator reports whether a spreadsheet may treat r as the start of
+// a formula. The ASCII initiators are joined by their full-width forms, which
+// some spreadsheets fold onto the ASCII character before evaluating.
+func isFormulaInitiator(r rune) bool {
+	switch r {
+	case '=', '+', '-', '@', '|',
+		'\uFF1D', // ＝ full-width equals sign
+		'\uFF0B', // ＋ full-width plus sign
+		'\uFF0D', // － full-width hyphen-minus
+		'\uFF20', // ＠ full-width commercial at
+		'\uFF5C': // ｜ full-width vertical line
+		return true
+	}
+	return false
+}
+
+// isIgnorablePrefix reports whether a spreadsheet skips r when it decides what
+// a cell contains: ASCII whitespace and control characters, plus the Unicode
+// space separators and the byte-order mark.
+func isIgnorablePrefix(r rune) bool {
+	switch {
+	case r <= 0x20, r == 0x7F:
+		return true
+	case r == 0x00A0, r == 0xFEFF, r == 0x3000:
+		return true
+	case r >= 0x2000 && r <= 0x200A:
+		return true
+	case r == 0x2028, r == 0x2029, r == 0x202F, r == 0x205F:
+		return true
+	}
+	return false
 }
 
 func orDash(s string) string {

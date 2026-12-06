@@ -142,9 +142,49 @@ type Quote struct {
 
 // PriceTier is one volume price break: a unit price that applies from MinQty
 // units upward.
+//
+// min_qty is mandatory. A tier is a threshold, and a threshold that was never
+// stated has no defensible value: defaulting it to 0 would silently price a
+// line that the author never intended to price. An omitted min_qty is
+// therefore rejected exactly like an explicit `min_qty: 0`.
+//
+// MinQty stays a plain PositiveCount so a tier can be built in Go without a
+// pointer; UnmarshalYAML records whether the YAML mapping actually carried the
+// key.
 type PriceTier struct {
 	MinQty    PositiveCount `yaml:"min_qty"`
 	UnitPrice string        `yaml:"unit_price"`
+}
+
+// UnmarshalYAML decodes one tier, requiring an explicit min_qty and rejecting
+// any key that is not a tier field.
+//
+// The decoder's KnownFields mode does not reach inside a custom unmarshaller,
+// so unknown keys are checked here to keep the whole file strict.
+func (t *PriceTier) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind != yaml.MappingNode {
+		return fmt.Errorf("line %d: expected a tier mapping of min_qty and unit_price", node.Line)
+	}
+	var shadow struct {
+		MinQty    *PositiveCount `yaml:"min_qty"`
+		UnitPrice string         `yaml:"unit_price"`
+	}
+	if err := node.Decode(&shadow); err != nil {
+		return err
+	}
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		switch key := node.Content[i].Value; key {
+		case "min_qty", "unit_price":
+		default:
+			return fmt.Errorf("line %d: unknown tier field %q", node.Content[i].Line, key)
+		}
+	}
+	if shadow.MinQty == nil {
+		return fmt.Errorf("line %d: tier is missing min_qty (an explicit min_qty >= 1 is required)", node.Line)
+	}
+	t.MinQty = *shadow.MinQty
+	t.UnitPrice = shadow.UnitPrice
+	return nil
 }
 
 // QuoteItem is a supplier's price for one SKU, with pack size and MOQ.

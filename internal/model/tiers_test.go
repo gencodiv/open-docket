@@ -251,3 +251,63 @@ func TestLoadTiersExampleFiles(t *testing.T) {
 		t.Errorf("got %d tiered lines, want 3", tiered)
 	}
 }
+
+// TestLoadQuotesRejectsOmittedTierMinQty is the regression test for a tier
+// whose min_qty was omitted silently defaulting to 0. A tier is a threshold;
+// an unstated threshold has no defensible value, so an omitted min_qty is
+// rejected exactly like an explicit `min_qty: 0`.
+func TestLoadQuotesRejectsOmittedTierMinQty(t *testing.T) {
+	cases := []struct {
+		name string
+		item string
+		want string
+	}{
+		{
+			"omitted min_qty",
+			"        tiers:\n          - unit_price: \"180.00\"\n",
+			"missing min_qty",
+		},
+		{
+			"omitted min_qty on a later tier",
+			"        tiers:\n          - min_qty: 1\n            unit_price: \"180.00\"\n          - unit_price: \"165.00\"\n",
+			"missing min_qty",
+		},
+		{
+			"null min_qty",
+			"        tiers:\n          - min_qty: null\n            unit_price: \"180.00\"\n",
+			"missing min_qty",
+		},
+		{
+			"explicit zero min_qty",
+			"        tiers:\n          - min_qty: 0\n            unit_price: \"180.00\"\n",
+			"positive integer",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			path := writeTemp(t, tierQuoteDoc("", c.item))
+			_, err := LoadQuotes(path)
+			if err == nil {
+				t.Fatalf("expected a validation error for %s, got none", c.name)
+			}
+			if !strings.Contains(err.Error(), c.want) {
+				t.Errorf("error %q does not mention %q", err, c.want)
+			}
+		})
+	}
+}
+
+// TestLoadQuotesStillRejectsUnknownTierFields guards the strictness that a
+// custom tier unmarshaller would otherwise lose: the decoder's KnownFields
+// mode does not reach inside UnmarshalYAML.
+func TestLoadQuotesStillRejectsUnknownTierFields(t *testing.T) {
+	doc := tierQuoteDoc("", "        tiers:\n          - min_qty: 1\n            unit_price: \"1.00\"\n            max_qty: 99\n")
+	path := writeTemp(t, doc)
+	_, err := LoadQuotes(path)
+	if err == nil {
+		t.Fatal("expected an error for an unknown tier field, got none")
+	}
+	if !strings.Contains(err.Error(), "max_qty") {
+		t.Errorf("error %q does not mention max_qty", err)
+	}
+}

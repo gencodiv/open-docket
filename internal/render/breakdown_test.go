@@ -1,7 +1,9 @@
 package render
 
 import (
+	"encoding/csv"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -302,5 +304,181 @@ func TestNoTierLineRendersUnpriced(t *testing.T) {
 	}
 	if !strings.Contains(verbose, "no applicable tier: X (order qty 100 reaches no tier)") {
 		t.Errorf("verbose output should explain the non-compliance:\n%s", verbose)
+	}
+}
+
+// heuristicResult builds a result whose split award came from the heuristic
+// solver, using more suppliers than the exact limit allows.
+func heuristicResult(t *testing.T) *calc.Result {
+	t.Helper()
+	rfq := &model.RFQ{
+		ID:           "R",
+		BaseCurrency: "USD",
+		Items: []model.RFQItem{
+			{SKU: "A", Quantity: 10},
+			{SKU: "B", Quantity: 10},
+		},
+	}
+	quotes := []model.Quote{
+		{Supplier: "S00", Currency: "USD", Freight: "100", Items: []model.QuoteItem{
+			{SKU: "A", UnitPrice: "1.00"}, {SKU: "B", UnitPrice: "100.00"}}},
+		{Supplier: "S01", Currency: "USD", Freight: "0", Items: []model.QuoteItem{
+			{SKU: "A", UnitPrice: "50.00"}, {SKU: "B", UnitPrice: "1.00"}}},
+	}
+	for i := 2; i <= 12; i++ {
+		quotes = append(quotes, model.Quote{
+			Supplier: fmt.Sprintf("S%02d", i),
+			Currency: "USD",
+			Freight:  "100",
+			Items: []model.QuoteItem{
+				{SKU: "A", UnitPrice: "60.00"}, {SKU: "B", UnitPrice: "60.00"}},
+		})
+	}
+	res, err := calc.CompareWithSplit(rfq, quotes, rates.Builtin())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Split.Exact {
+		t.Fatalf("fixture must exceed the exact solver limit")
+	}
+	return res
+}
+
+// TestHeuristicSplitIsNotLabelledOptimal is the regression test for a
+// heuristic award printed under the heading "Optimal split award:".
+func TestHeuristicSplitIsNotLabelledOptimal(t *testing.T) {
+	res := heuristicResult(t)
+	table := Table(res, false)
+
+	for _, want := range []string{
+		"heuristic — not guaranteed optimal",
+		"Heuristic split award:",
+	} {
+		if !strings.Contains(table, want) {
+			t.Errorf("heuristic table output missing %q\n---\n%s", want, table)
+		}
+	}
+	for _, unwanted := range []string{"Optimal split award:", "provably optimal"} {
+		if strings.Contains(table, unwanted) {
+			t.Errorf("heuristic table output must not claim %q\n---\n%s", unwanted, table)
+		}
+	}
+
+	b, err := CSV(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	csvOut := string(b)
+	if !strings.Contains(csvOut, "split_feasible") || !strings.Contains(csvOut, "split_method") {
+		t.Errorf("CSV missing split_feasible/split_method columns:\n%s", csvOut)
+	}
+	if !strings.Contains(csvOut, ",true,heuristic") {
+		t.Errorf("CSV should report a feasible heuristic split:\n%s", csvOut)
+	}
+}
+
+// TestInfeasibleSplitIsNotRenderedAsZeroAward verifies an infeasible split is
+// never presented as a valid 0.00 award.
+func TestInfeasibleSplitIsNotRenderedAsZeroAward(t *testing.T) {
+	rfq := &model.RFQ{
+		ID:           "R",
+		BaseCurrency: "USD",
+		Items: []model.RFQItem{
+			{SKU: "A", Quantity: 1},
+			{SKU: "B", Quantity: 1},
+			{SKU: "C", Quantity: 1},
+		},
+	}
+	quotes := []model.Quote{
+		{Supplier: "OnlyA", Currency: "USD", Freight: "0", Items: []model.QuoteItem{
+			{SKU: "A", UnitPrice: "1.00"}}},
+		{Supplier: "OnlyB", Currency: "USD", Freight: "0", Items: []model.QuoteItem{
+			{SKU: "B", UnitPrice: "1.00"}}},
+	}
+	res, err := calc.CompareWithSplit(rfq, quotes, rates.Builtin())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	table := Table(res, false)
+	if !strings.Contains(table, "Split award (infeasible):") {
+		t.Errorf("infeasible split heading missing:\n%s", table)
+	}
+	if !strings.Contains(table, "infeasible — no combination of suppliers prices every item") {
+		t.Errorf("infeasible split explanation missing:\n%s", table)
+	}
+	for _, unwanted := range []string{"Optimal split award:", "Heuristic split award:", "provably optimal"} {
+		if strings.Contains(table, unwanted) {
+			t.Errorf("infeasible split must not print %q\n---\n%s", unwanted, table)
+		}
+	}
+
+	b, err := CSV(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := csv.NewReader(strings.NewReader(string(b))).ReadAll()
+	if err != nil {
+		t.Fatalf("unreadable CSV: %v", err)
+	}
+	idx := map[string]int{}
+	for i, name := range rows[0] {
+		idx[name] = i
+	}
+	for _, name := range []string{"split_feasible", "split_method", "split_total_landed_cost"} {
+		if _, ok := idx[name]; !ok {
+			t.Fatalf("CSV missing column %q: %v", name, rows[0])
+		}
+	}
+	for _, row := range rows[1:] {
+		if got := row[idx["split_feasible"]]; got != "false" {
+			t.Errorf("split_feasible = %q, want false", got)
+		}
+		if got := row[idx["split_method"]]; got != "infeasible" {
+			t.Errorf("split_method = %q, want infeasible", got)
+		}
+		if got := row[idx["split_total_landed_cost"]]; got != "" {
+			t.Errorf("split_total_landed_cost = %q, want empty for an infeasible split", got)
+		}
+	}
+}
+
+// TestCSVNeutralizesFullWidthFormulaSKU is the regression test for the CSV
+// injection guard, which only inspected the first byte of a cell and so missed
+// full-width formula initiators that a spreadsheet folds onto their ASCII
+// equivalents before evaluating.
+func TestCSVNeutralizesFullWidthFormulaSKU(t *testing.T) {
+	const sku = "\uFF1DHYPERLINK(\"http://evil\")" // ＝HYPERLINK(...)
+
+	rfq := &model.RFQ{
+		ID:           "R",
+		BaseCurrency: "USD",
+		Items:        []model.RFQItem{{SKU: sku, Quantity: 100}},
+	}
+	quotes := []model.Quote{
+		{Supplier: "One", Currency: "USD", Freight: "0", Items: []model.QuoteItem{
+			{SKU: sku, Tiers: []model.PriceTier{{MinQty: 1, UnitPrice: "2.00"}}}}},
+		{Supplier: "Two", Currency: "USD", Freight: "0", Items: []model.QuoteItem{
+			{SKU: sku, Tiers: []model.PriceTier{{MinQty: 1, UnitPrice: "5.00"}}}}},
+	}
+	res, err := calc.CompareWithSplit(rfq, quotes, rates.Builtin())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	b, err := CSV(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := string(b)
+	if strings.Contains(out, sku) {
+		t.Errorf("CSV emitted an unneutralized full-width formula SKU:\n%s", out)
+	}
+	if !strings.Contains(out, "'\uFF1DHYPERLINK") {
+		t.Errorf("CSV should quote the full-width formula SKU:\n%s", out)
+	}
+	// The same SKU reaches both the tiers and the split_order_items columns.
+	if strings.Count(out, "'\uFF1DHYPERLINK") < 2 {
+		t.Errorf("expected the SKU in both tiers and split_order_items:\n%s", out)
 	}
 }

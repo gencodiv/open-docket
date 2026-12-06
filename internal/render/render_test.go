@@ -77,10 +77,30 @@ func TestCSVSafe(t *testing.T) {
 		{"+cmd", "'+cmd"},
 		{"-cmd", "'-cmd"},
 		{"@SUM(1,2)", "'@SUM(1,2)"},
+		{"|cmd", "'|cmd"},
 		{"\tcmd", "'\tcmd"},
 		{"\rcmd", "'\rcmd"},
 		{"plain text", "plain text"},
 		{"", ""},
+		// A spreadsheet skips leading whitespace before it decides what a cell
+		// contains, so the initiator is still live behind it.
+		{" =cmd", "' =cmd"},
+		{"  @SUM(1,2)", "'  @SUM(1,2)"},
+		{"\t=cmd", "'\t=cmd"},
+		{"\n+cmd", "'\n+cmd"},
+		{"\u00A0=cmd", "'\u00A0=cmd"},
+		{"\u3000=cmd", "'\u3000=cmd"},
+		// Full-width initiators are folded onto their ASCII equivalents by
+		// several spreadsheets before evaluation.
+		{"\uFF1Dcmd", "'\uFF1Dcmd"},
+		{"\uFF0Bcmd", "'\uFF0Bcmd"},
+		{"\uFF0Dcmd", "'\uFF0Dcmd"},
+		{"\uFF20cmd", "'\uFF20cmd"},
+		{"\uFF5Ccmd", "'\uFF5Ccmd"},
+		// A leading space alone is harmless text.
+		{" plain text", " plain text"},
+		// An initiator that is not the first significant rune is inert.
+		{"plain \uFF1Dcmd", "plain \uFF1Dcmd"},
 	}
 	for _, c := range cases {
 		if got := csvSafe(c.in); got != c.want {

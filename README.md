@@ -193,9 +193,12 @@ items:
         unit_price: "165.00"
 ```
 
-`min_qty` is the orderable quantity at which that price starts to apply. Tiers
-must be sorted by **strictly increasing** `min_qty`; an unsorted list, a
-duplicate `min_qty`, or a `min_qty` below 1 is rejected at load time.
+`min_qty` is the orderable quantity at which that price starts to apply. It is
+**required**: a tier is a threshold, and an unstated threshold has no defensible
+value, so an omitted `min_qty` is rejected at load time exactly like an explicit
+`min_qty: 0`. Tiers must also be sorted by **strictly increasing** `min_qty`; an
+unsorted list, a duplicate `min_qty`, or a `min_qty` below 1 is rejected at load
+time.
 
 The applicable tier is the highest `min_qty` the **orderable quantity** reaches
 — after MOQ and pack rounding, not the requested quantity. In the example above,
@@ -331,16 +334,34 @@ cost model is:
   tier applies.
 
 With 12 or fewer suppliers the solver evaluates **every** subset of suppliers
-and reports a provably optimal award (`solver: exact-subset`). Above 12 it falls
-back to a deterministic prune-from-naive local search and says so
-(`solver: greedy-prune`, `split-heuristic` flag). The single-supplier award is
-itself one of the evaluated subsets, so an exact split can never cost more than
-the best single supplier.
+and reports a provably optimal award (`solver: exact-subset`,
+`method: exact`). Above 12 it falls back to a deterministic local search and
+says so (`solver: local-search`, `method: heuristic`, `split-heuristic` flag).
+
+**The "never costs more than the best single supplier" guarantee.** This holds
+in both modes, but for different reasons:
+
+- **Exact search (12 suppliers or fewer)** — the single-supplier award is itself
+  one of the evaluated subsets, so the award is the true optimum and can never
+  cost more than the best single supplier.
+- **Heuristic search (more than 12 suppliers)** — the search starts from the
+  cheapest single supplier that covers the whole RFQ, so the reported award is
+  never worse than that supplier either. It is a strong local optimum, **not** a
+  proven optimum: it may miss a cheaper combination, and it is never labelled
+  optimal. If no single supplier covers the RFQ, the heuristic still returns the
+  best split it found.
+
+When no combination of suppliers prices every RFQ item, the split is reported
+as `method: infeasible` with `feasible: false`. The table prints
+`infeasible` instead of an award figure, and the CSV leaves
+`split_total_landed_cost` and `split_savings` empty, so an absent award is
+never mistaken for a `0.00` one.
 
 The report also carries `naive_split_total_landed_cost`: buying every line from
-its cheapest supplier while paying every opened purchase order's fixed cost.
-Comparing it with the optimal award is the point of the feature — a line-by-line
-split often loses once per-order freight is counted.
+its cheapest supplier while paying the per-order fixed cost of each supplier
+that actually receives a line. A supplier that ends up with no lines is never
+opened, so it is never charged. Comparing it with the award is the point of the
+feature — a line-by-line split often loses once per-order freight is counted.
 
 ## Worked example: tiers, duty and split award
 
@@ -452,13 +473,16 @@ open-docket compare --rfq demo/rfq.yaml --quotes demo/quotes.yaml --verbose
 
 Monetary values use Go's `math/big.Rat` (exact rationals) internally, so
 `0.1 + 0.2` is `0.3` — not `0.30000000000000004` — even after currency
-conversion. Values round half-up only at display time. See
-`internal/money`.
+conversion. No rounding happens during the arithmetic itself. Values are
+rounded only when they are serialised: half-up, at the display or output
+precision described below. See `internal/money`.
 
 The table and CSV outputs round every amount to two decimal places (half-up)
-for display. JSON emits exact decimals with up to six decimal places and
-trailing zeros trimmed, so `18837.50` appears as `18837.5` in JSON and as
-`18837.50` in the table and CSV.
+for display. JSON serialises each decimal rounded half-up to **up to six
+decimal places**, with trailing zeros trimmed, so `18837.50` appears as
+`18837.5` in JSON and as `18837.50` in the table and CSV. JSON is therefore
+exact to six decimal places, not to unlimited precision: the internal `big.Rat`
+values are exact, but anything beyond the sixth decimal place is not emitted.
 
 Duty and insurance percentages are exact decimals too: `line_cost × rate / 100`
 is computed as a rational, so a `5%` duty on `19800.00` is exactly `990.00` and
@@ -485,7 +509,10 @@ Everything added in this release is optional and additive.
   absent unless requested.
 - **CSV.** The original nine columns keep their positions and values. Five
   breakdown columns are appended after `flags`; `tiers` and the `split_*`
-  columns are appended only when present.
+  columns are appended only when present. The split block ends with
+  `split_feasible` and `split_method` (`exact`, `heuristic` or `infeasible`),
+  and an infeasible split leaves `split_total_landed_cost` and `split_savings`
+  empty rather than reporting `0.00`.
 - **API.** `calc.Compare` keeps its signature and behaviour. `calc.CompareWithSplit`
   is new.
 
@@ -505,8 +532,10 @@ Everything added in this release is optional and additive.
   line. The model does not consolidate shipments across suppliers, does not
   model supplier capacity, and does not consider lead time, payment terms or
   supply risk.
-- **Split solver above 12 suppliers is a heuristic.** It reports
-  `split-heuristic` and is not guaranteed optimal.
+- **Split solver above 12 suppliers is a heuristic.** It reports `method:
+  heuristic` plus the `split-heuristic` flag, is never labelled optimal, and is
+  not guaranteed optimal. It is never worse than the best single supplier,
+  because the search starts there, but it may miss a cheaper combination.
 - **Rates are offline and illustrative.** The built-in snapshot is not market
   data; supply `--rates` for a real deal.
 
