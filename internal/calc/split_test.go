@@ -624,3 +624,46 @@ func TestSplitSolvesBeyondSixtyTwoSuppliers(t *testing.T) {
 	}
 	assertOrdersSumToSplitCost(t, s)
 }
+
+func TestHeuristicNeverLosesToRealizedNaiveSplit(t *testing.T) {
+	// 13 suppliers: S00 covers A cheaply (0.50, freight 0), S01 covers B cheaply
+	// (0.50, freight 0) -> realized naive split is 10.00 (5.00 + 5.00).
+	// S02 covers both at 0.55 each -> single supplier 11.00.
+	// 10 extra high-freight decoy suppliers push n > ExactSplitSupplierLimit.
+	// Seeding solveHeuristic with naiveUsed guarantees SplitCost <= NaiveSplitCost.
+	rfq := splitRFQ()
+	quotes := []model.Quote{
+		{Supplier: "S00", Currency: "USD", Freight: "0", Items: []model.QuoteItem{{SKU: "A", UnitPrice: "0.50"}}},
+		{Supplier: "S01", Currency: "USD", Freight: "0", Items: []model.QuoteItem{{SKU: "B", UnitPrice: "0.50"}}},
+		{Supplier: "S02", Currency: "USD", Freight: "0", Items: []model.QuoteItem{
+			{SKU: "A", UnitPrice: "0.55"}, {SKU: "B", UnitPrice: "0.55"},
+		}},
+	}
+	for i := 3; i < 13; i++ {
+		quotes = append(quotes, model.Quote{
+			Supplier: fmt.Sprintf("D%02d", i),
+			Currency: "USD",
+			Freight:  "500",
+			Items:    []model.QuoteItem{{SKU: "A", UnitPrice: "9.00"}, {SKU: "B", UnitPrice: "9.00"}},
+		})
+	}
+
+	res, err := CompareWithSplit(rfq, quotes, rates.Builtin())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := res.Split
+	if !s.Feasible {
+		t.Fatalf("expected feasible split, flags=%v", s.Flags)
+	}
+	if s.SplitCost.Cmp(s.NaiveSplitCost) > 0 {
+		t.Fatalf("heuristic split %s exceeded naive split %s", s.SplitCost.String(2), s.NaiveSplitCost.String(2))
+	}
+	if got := s.SplitCost.String(2); got != "10.00" {
+		t.Errorf("split cost = %s, want 10.00", got)
+	}
+	if s.Recommended != RecommendSplit {
+		t.Errorf("recommended = %q, want %q", s.Recommended, RecommendSplit)
+	}
+	assertOrdersSumToSplitCost(t, s)
+}

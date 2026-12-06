@@ -137,6 +137,9 @@ func computeSplit(computed []computedQuote, res *Result) *SplitAward {
 	}
 
 	infeasible := func() *SplitAward {
+		if n > ExactSplitSupplierLimit {
+			award.Solver = SolverHeuristic
+		}
 		award.Method = MethodInfeasible
 		award.Exact = false
 		award.Flags = append(award.Flags, FlagSplitInfeasible)
@@ -369,10 +372,13 @@ func solveExact(computed []computedQuote, items int, names []string) ([]int, []i
 // solveHeuristic finds a good split for supplier counts above
 // ExactSplitSupplierLimit, where exhaustive evaluation is too expensive.
 //
-// It runs the same local search from two starting points and keeps the better
-// result:
+// It runs the same local search from up to three starting points and keeps the
+// best result:
 //
-//   - every supplier, which prunes down to the naive line-by-line split;
+//   - the realized naive set (only the suppliers that actually received a line
+//     in the cheapest-per-line assignment), guaranteeing the heuristic never
+//     loses to the naive split it already priced;
+//   - every supplier, which explores pruning from the full universe;
 //   - the cheapest single supplier that covers the whole RFQ, which is the
 //     floor the award must beat.
 //
@@ -383,11 +389,17 @@ func solveExact(computed []computedQuote, items int, names []string) ([]int, []i
 func solveHeuristic(computed []computedQuote, items int, names []string) ([]int, []int, bool) {
 	n := len(computed)
 	all := fullSet(n)
-	if _, _, ok := priceSet(computed, all, items, names); !ok {
+	naiveAssign, _, ok := priceSet(computed, all, items, names)
+	if !ok {
 		return nil, nil, false
 	}
 
-	starts := []supplierSet{all}
+	naiveUsed := make(supplierSet, n)
+	for _, s := range naiveAssign {
+		naiveUsed[s] = true
+	}
+
+	starts := []supplierSet{naiveUsed, all}
 	if single := cheapestSingleton(computed, items, names); single != nil {
 		starts = append(starts, single)
 	}

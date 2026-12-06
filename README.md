@@ -53,9 +53,9 @@ sources and design decisions behind each rule.
 - **Incoterm double-count warnings** — a `DDP` quote that also declares duty, or
   a `CIF`/`CIP` quote that also declares insurance, is flagged rather than
   silently summed.
-- **Split award** — `--split` compares the best single supplier against the
-  optimal multi-supplier award, accounting for each supplier's per-order fixed
-  costs.
+- **Split award** — `--split` compares the best single supplier against a
+  multi-supplier split award (provably optimal up to 12 suppliers, local-search
+  heuristic above), accounting for each supplier's per-order fixed costs.
 - **Freight** — a per-quote freight amount, with an optional separate
   `freight_currency`.
 - **Explicit currency** — every quote declares its currency (ISO 4217); rates
@@ -454,7 +454,7 @@ directory (the Quick start's `./demo` is new), or remove the old files first.
 --base      Optional base currency (default: the RFQ base_currency)
 --format    table (default) | json | csv
 --verbose   Show a per-item breakdown in table output
---split     Also derive the optimal multi-supplier split award
+--split     Also derive a multi-supplier split award (exact up to 12 suppliers, heuristic above)
 ```
 
 ### JSON output

@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/gencodiv/open-docket/internal/calc"
 )
@@ -554,21 +555,12 @@ func isFormulaInitiator(r rune) bool {
 	return false
 }
 
-// isIgnorablePrefix reports whether a spreadsheet skips r when it decides what
-// a cell contains: ASCII whitespace and control characters, plus the Unicode
-// space separators and the byte-order mark.
+// isIgnorablePrefix reports whether a spreadsheet may skip r when deciding what
+// a cell contains: any Unicode whitespace or control character (including ASCII
+// whitespace/controls, C1 controls such as U+0085/U+009F, and space separators
+// such as U+1680), plus the byte-order mark.
 func isIgnorablePrefix(r rune) bool {
-	switch {
-	case r <= 0x20, r == 0x7F:
-		return true
-	case r == 0x00A0, r == 0xFEFF, r == 0x3000:
-		return true
-	case r >= 0x2000 && r <= 0x200A:
-		return true
-	case r == 0x2028, r == 0x2029, r == 0x202F, r == 0x205F:
-		return true
-	}
-	return false
+	return unicode.IsSpace(r) || unicode.IsControl(r) || r == '\uFEFF'
 }
 
 func orDash(s string) string {

@@ -200,6 +200,23 @@ func TestNonCompliantQuoteUnrankedInCSV(t *testing.T) {
 	}
 }
 
+func TestCSVNeutralizesUnicodeWhitespaceAndControlPrefixes(t *testing.T) {
+	cases := []string{
+		"\u0085=1+1",
+		"\u1680=1+1",
+		"\u009F=1+1",
+		"\u0085\uFF1D1+1",
+		"\u1680+cmd",
+		"\u009F@SUM(A1)",
+	}
+	for _, in := range cases {
+		got := csvSafe(in)
+		if !strings.HasPrefix(got, "'") {
+			t.Errorf("csvSafe(%q) = %q, want leading single quote", in, got)
+		}
+	}
+}
+
 func sampleResult() *calc.Result {
 	return &calc.Result{
 		RFQID:        "RFQ-2024-001",

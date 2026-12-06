@@ -42,7 +42,7 @@ compare flags:
   --base      Optional base currency (default: the RFQ base_currency).
   --format    Output format: table (default), json, or csv.
   --verbose   Show a per-item breakdown in table output.
-  --split     Also derive the optimal multi-supplier split award.
+  --split     Also derive a multi-supplier split award (exact up to 12 suppliers, heuristic above).
 
 Run "open-docket compare --help" for full flag help.
 `
@@ -86,7 +86,7 @@ func runCompare(args []string) error {
 	base := fs.String("base", "", "optional base currency override")
 	format := fs.String("format", "table", "output format: table, json, csv")
 	verbose := fs.Bool("verbose", false, "show per-item breakdown in table output")
-	split := fs.Bool("split", false, "also derive the optimal multi-supplier split award")
+	split := fs.Bool("split", false, "also derive a multi-supplier split award (exact up to 12 suppliers, heuristic above)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -246,7 +246,7 @@ func writeExampleFiles(dir string, files []exampleFile) error {
 		fmt.Printf("wrote %s\n", path)
 	}
 	fmt.Println("\nNow run: open-docket compare --rfq rfq.yaml --quotes quotes.yaml --rates rates.yaml")
-	fmt.Println("Add --split to also derive the optimal multi-supplier split award.")
+	fmt.Println("Add --split to also derive a multi-supplier split award (exact up to 12 suppliers, heuristic above).")
 	return nil
 }
 
