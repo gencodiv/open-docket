@@ -114,15 +114,94 @@ type Quote struct {
 	Incoterm        string      `yaml:"incoterm,omitempty"`
 	ValidDays       Count       `yaml:"valid_days,omitempty"`
 	Items           []QuoteItem `yaml:"items"`
+
+	// DutyRatePct is an optional customs duty percentage in [0, 100] applied
+	// to the goods cost of every line that does not carry its own rate.
+	DutyRatePct string `yaml:"duty_rate_pct,omitempty"`
+	// Insurance is a fixed insurance amount, in InsuranceCurrency (or the
+	// quote currency when that is omitted). Mutually exclusive with
+	// InsuranceRatePct.
+	Insurance string `yaml:"insurance,omitempty"`
+	// InsuranceCurrency names the currency of a fixed Insurance amount.
+	InsuranceCurrency string `yaml:"insurance_currency,omitempty"`
+	// InsuranceRatePct is insurance as a percentage in [0, 100] of the quote's
+	// goods subtotal, always in the quote currency. Mutually exclusive with
+	// Insurance.
+	InsuranceRatePct string `yaml:"insurance_rate_pct,omitempty"`
+	// CustomsClearanceFee is a fixed customs-clearance amount, in
+	// CustomsClearanceCurrency (or the quote currency when that is omitted).
+	CustomsClearanceFee string `yaml:"customs_clearance_fee,omitempty"`
+	// CustomsClearanceCurrency names the currency of CustomsClearanceFee.
+	CustomsClearanceCurrency string `yaml:"customs_clearance_currency,omitempty"`
+	// AllowIncotermDoubleCount acknowledges that duty, clearance or insurance
+	// declared on this quote is genuinely additional to what the Incoterm
+	// already assigns to the seller. Without it, such a quote is still
+	// computed but carries a double-count flag.
+	AllowIncotermDoubleCount bool `yaml:"allow_incoterm_double_count,omitempty"`
+}
+
+// PriceTier is one volume price break: a unit price that applies from MinQty
+// units upward.
+//
+// min_qty is mandatory. A tier is a threshold, and a threshold that was never
+// stated has no defensible value: defaulting it to 0 would silently price a
+// line that the author never intended to price. An omitted min_qty is
+// therefore rejected exactly like an explicit `min_qty: 0`.
+//
+// MinQty stays a plain PositiveCount so a tier can be built in Go without a
+// pointer; UnmarshalYAML records whether the YAML mapping actually carried the
+// key.
+type PriceTier struct {
+	MinQty    PositiveCount `yaml:"min_qty"`
+	UnitPrice string        `yaml:"unit_price"`
+}
+
+// UnmarshalYAML decodes one tier, requiring an explicit min_qty and rejecting
+// any key that is not a tier field.
+//
+// The decoder's KnownFields mode does not reach inside a custom unmarshaller,
+// so unknown keys are checked here to keep the whole file strict.
+func (t *PriceTier) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind != yaml.MappingNode {
+		return fmt.Errorf("line %d: expected a tier mapping of min_qty and unit_price", node.Line)
+	}
+	var shadow struct {
+		MinQty    *PositiveCount `yaml:"min_qty"`
+		UnitPrice string         `yaml:"unit_price"`
+	}
+	if err := node.Decode(&shadow); err != nil {
+		return err
+	}
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		switch key := node.Content[i].Value; key {
+		case "min_qty", "unit_price":
+		default:
+			return fmt.Errorf("line %d: unknown tier field %q", node.Content[i].Line, key)
+		}
+	}
+	if shadow.MinQty == nil {
+		return fmt.Errorf("line %d: tier is missing min_qty (an explicit min_qty >= 1 is required)", node.Line)
+	}
+	t.MinQty = *shadow.MinQty
+	t.UnitPrice = shadow.UnitPrice
+	return nil
 }
 
 // QuoteItem is a supplier's price for one SKU, with pack size and MOQ.
+//
+// A line prices itself in exactly one of two ways: a flat UnitPrice, or a
+// non-empty Tiers list. Declaring both is ambiguous and rejected; declaring
+// neither is rejected too.
 type QuoteItem struct {
 	SKU       string        `yaml:"sku"`
-	UnitPrice string        `yaml:"unit_price"`
+	UnitPrice string        `yaml:"unit_price,omitempty"`
 	Pack      PositiveCount `yaml:"pack,omitempty"`
 	MOQ       PositiveCount `yaml:"moq,omitempty"`
 	LeadDays  Count         `yaml:"lead_days,omitempty"`
+	// Tiers are volume price breaks, ordered by strictly increasing MinQty.
+	Tiers []PriceTier `yaml:"tiers,omitempty"`
+	// DutyRatePct overrides the quote-level duty rate for this line only.
+	DutyRatePct string `yaml:"duty_rate_pct,omitempty"`
 }
 
 // QuotesFile is the top-level container for a list of quotes.
@@ -226,6 +305,9 @@ func LoadQuotes(path string) ([]Quote, error) {
 		if _, err := money.Parse(q.Freight); err != nil {
 			return nil, fmt.Errorf("%s: quote %q freight: %w", path, q.Supplier, err)
 		}
+		if err := validateQuoteExtras(path, q); err != nil {
+			return nil, err
+		}
 		seen := map[string]bool{}
 		for j := range q.Items {
 			it := &q.Items[j]
@@ -236,14 +318,136 @@ func LoadQuotes(path string) ([]Quote, error) {
 				return nil, fmt.Errorf("%s: quote %q duplicate sku %q", path, q.Supplier, it.SKU)
 			}
 			seen[it.SKU] = true
-			if _, err := money.Parse(it.UnitPrice); err != nil {
-				return nil, fmt.Errorf("%s: quote %q sku %q unit_price: %w", path, q.Supplier, it.SKU, err)
+			if err := validateItemPricing(path, q.Supplier, it); err != nil {
+				return nil, err
+			}
+			if err := validatePct(path, q.Supplier, it.SKU, "duty_rate_pct", it.DutyRatePct); err != nil {
+				return nil, err
 			}
 			// pack and moq are PositiveCount: a present value is already
 			// positive, and an omitted value (zero) is the documented default.
 		}
 	}
 	return qf.Quotes, nil
+}
+
+// validateItemPricing enforces the one-price-source rule and the tier
+// invariants for a single quote line.
+func validateItemPricing(path, supplier string, it *QuoteItem) error {
+	hasPrice := strings.TrimSpace(it.UnitPrice) != ""
+	hasTiers := it.Tiers != nil
+
+	switch {
+	case hasPrice && hasTiers:
+		return fmt.Errorf("%s: quote %q sku %q: ambiguous pricing — set either unit_price or tiers, not both",
+			path, supplier, it.SKU)
+	case !hasPrice && !hasTiers:
+		return fmt.Errorf("%s: quote %q sku %q: missing unit_price (or a non-empty tiers list)",
+			path, supplier, it.SKU)
+	}
+
+	if hasPrice {
+		if _, err := money.Parse(it.UnitPrice); err != nil {
+			return fmt.Errorf("%s: quote %q sku %q unit_price: %w", path, supplier, it.SKU, err)
+		}
+		return nil
+	}
+
+	if len(it.Tiers) == 0 {
+		return fmt.Errorf("%s: quote %q sku %q: tiers must not be empty", path, supplier, it.SKU)
+	}
+	var prev int64
+	for k := range it.Tiers {
+		t := &it.Tiers[k]
+		if k == 0 {
+			if _, err := money.Parse(t.UnitPrice); err != nil {
+				return fmt.Errorf("%s: quote %q sku %q tier 0 unit_price: %w", path, supplier, it.SKU, err)
+			}
+			prev = int64(t.MinQty)
+			continue
+		}
+		cur := int64(t.MinQty)
+		if cur == prev {
+			return fmt.Errorf("%s: quote %q sku %q: duplicate tier min_qty %d (tiers must be strictly increasing)",
+				path, supplier, it.SKU, cur)
+		}
+		if cur < prev {
+			return fmt.Errorf("%s: quote %q sku %q: tiers must be sorted by strictly increasing min_qty (tier %d has min_qty %d after %d)",
+				path, supplier, it.SKU, k, cur, prev)
+		}
+		if _, err := money.Parse(t.UnitPrice); err != nil {
+			return fmt.Errorf("%s: quote %q sku %q tier %d unit_price: %w", path, supplier, it.SKU, k, err)
+		}
+		prev = cur
+	}
+	return nil
+}
+
+// validatePct checks an optional percentage field. An omitted (empty) value is
+// valid and means "not configured". A present value must be a plain decimal in
+// [0, 100]; a signed value is reported as out of range rather than as a syntax
+// error, because a negative rate is a plausible typo rather than a malformed
+// number.
+func validatePct(path, supplier, sku, field, s string) error {
+	if strings.TrimSpace(s) == "" {
+		return nil
+	}
+	prefix := fmt.Sprintf("%s: quote %q", path, supplier)
+	if sku != "" {
+		prefix += fmt.Sprintf(" sku %q", sku)
+	}
+	if strings.HasPrefix(strings.TrimSpace(s), "-") {
+		return fmt.Errorf("%s: %s must be between 0 and 100, got %q", prefix, field, s)
+	}
+	a, err := money.Parse(s)
+	if err != nil {
+		return fmt.Errorf("%s: %s: %w", prefix, field, err)
+	}
+	if a.Cmp(money.New(100)) > 0 {
+		return fmt.Errorf("%s: %s must be between 0 and 100, got %q", prefix, field, s)
+	}
+	return nil
+}
+
+// validateQuoteExtras checks the quote-level duty, insurance and clearance
+// fields, including the currency fields that only make sense alongside a fixed
+// amount.
+func validateQuoteExtras(path string, q *Quote) error {
+	prefix := fmt.Sprintf("%s: quote %q", path, q.Supplier)
+
+	if err := validatePct(path, q.Supplier, "", "duty_rate_pct", q.DutyRatePct); err != nil {
+		return err
+	}
+	if err := validatePct(path, q.Supplier, "", "insurance_rate_pct", q.InsuranceRatePct); err != nil {
+		return err
+	}
+
+	hasFixedInsurance := strings.TrimSpace(q.Insurance) != ""
+	hasInsuranceRate := strings.TrimSpace(q.InsuranceRatePct) != ""
+	switch {
+	case hasFixedInsurance && hasInsuranceRate:
+		return fmt.Errorf("%s: ambiguous insurance — set either insurance or insurance_rate_pct, not both", prefix)
+	case hasInsuranceRate && strings.TrimSpace(q.InsuranceCurrency) != "":
+		return fmt.Errorf("%s: insurance_currency only applies to a fixed insurance amount, not to insurance_rate_pct", prefix)
+	case !hasFixedInsurance && strings.TrimSpace(q.InsuranceCurrency) != "":
+		return fmt.Errorf("%s: insurance_currency requires a fixed insurance amount", prefix)
+	}
+	if hasFixedInsurance {
+		if _, err := money.Parse(q.Insurance); err != nil {
+			return fmt.Errorf("%s: insurance: %w", prefix, err)
+		}
+	}
+
+	hasClearance := strings.TrimSpace(q.CustomsClearanceFee) != ""
+	if !hasClearance && strings.TrimSpace(q.CustomsClearanceCurrency) != "" {
+		return fmt.Errorf("%s: customs_clearance_currency requires customs_clearance_fee", prefix)
+	}
+	if hasClearance {
+		if _, err := money.Parse(q.CustomsClearanceFee); err != nil {
+			return fmt.Errorf("%s: customs_clearance_fee: %w", prefix, err)
+		}
+	}
+	return nil
 }
 
 // LoadRates reads a user-supplied exchange-rate file and layers it on top of

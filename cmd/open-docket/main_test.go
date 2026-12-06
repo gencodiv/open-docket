@@ -196,3 +196,123 @@ func TestCompareRejectsSecondQuotesDocument(t *testing.T) {
 		t.Fatalf("expected rejection before ranking, got %q (%v)", out, err)
 	}
 }
+
+// TestCompareSplitFlagAddsAward verifies --split adds the multi-supplier award
+// to every output format, and that omitting it leaves the output unchanged.
+func TestCompareSplitFlagAddsAward(t *testing.T) {
+	dir := t.TempDir()
+	rfq := filepath.Join(dir, "rfq.yaml")
+	quotes := filepath.Join(dir, "quotes.yaml")
+	ratesPath := filepath.Join(dir, "rates.yaml")
+	writeFile(t, rfq, string(examples.TiersRFQ))
+	writeFile(t, quotes, string(examples.TiersQuotes))
+	writeFile(t, ratesPath, string(examples.Rates))
+	base := []string{"compare", "--rfq", rfq, "--quotes", quotes, "--rates", ratesPath}
+
+	plain, err := captureStdout(t, func() error { return run(base) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(plain, "Split award") {
+		t.Errorf("output without --split should not contain a split award:\n%s", plain)
+	}
+
+	for _, tc := range []struct {
+		format string
+		want   []string
+	}{
+		{"table", []string{"Split award", "17722.30", "317.75", "Recommendation:"}},
+		{"json", []string{`"split"`, `"savings": "317.75"`, `"recommended": "split"`}},
+		{"csv", []string{"split_recommended", "split_total_landed_cost", "split,17722.30,317.75"}},
+	} {
+		t.Run(tc.format, func(t *testing.T) {
+			args := append(append([]string{}, base...), "--split", "--format", tc.format)
+			out, err := captureStdout(t, func() error { return run(args) })
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(out, want) {
+					t.Errorf("%s output missing %q:\n%s", tc.format, want, out)
+				}
+			}
+		})
+	}
+}
+
+// TestExampleVariantTiers verifies the second worked example can be written and
+// compared through the public CLI.
+func TestExampleVariantTiers(t *testing.T) {
+	dir := t.TempDir()
+	if err := run([]string{"example", "--dir", dir, "--variant", "tiers"}); err != nil {
+		t.Fatalf("example --variant tiers failed: %v", err)
+	}
+	want := map[string][]byte{
+		"rfq.yaml":    examples.TiersRFQ,
+		"quotes.yaml": examples.TiersQuotes,
+		"rates.yaml":  examples.Rates,
+	}
+	for name, content := range want {
+		got, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatalf("reading %s: %v", name, err)
+		}
+		if !bytes.Equal(got, content) {
+			t.Errorf("%s content differs from the embedded example", name)
+		}
+	}
+
+	out, err := captureStdout(t, func() error {
+		return run([]string{"compare",
+			"--rfq", filepath.Join(dir, "rfq.yaml"),
+			"--quotes", filepath.Join(dir, "quotes.yaml"),
+			"--rates", filepath.Join(dir, "rates.yaml"),
+			"--split",
+		})
+	})
+	if err != nil {
+		t.Fatalf("compare failed: %v", err)
+	}
+	for _, want := range []string{
+		"Best compliant quote: Shenzhen Precision (18040.05 USD landed cost)",
+		"Optimal split award:    17722.30 USD",
+		"Savings vs best single: 317.75 USD",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("compare output missing %q:\n%s", want, out)
+		}
+	}
+}
+
+// TestExampleRejectsUnknownVariant verifies a bad --variant fails loudly.
+func TestExampleRejectsUnknownVariant(t *testing.T) {
+	dir := t.TempDir()
+	err := run([]string{"example", "--dir", dir, "--variant", "nope"})
+	if err == nil {
+		t.Fatal("expected error for unknown variant, got none")
+	}
+	if !strings.Contains(err.Error(), "unknown variant") {
+		t.Errorf("error %q does not mention the unknown variant", err)
+	}
+}
+
+// TestCompareRejectsOmittedTierMinQty verifies the CLI surfaces an omitted
+// tier min_qty as a validation error. main turns any error from run into exit
+// status 2, so this is the exit-2 path.
+func TestCompareRejectsOmittedTierMinQty(t *testing.T) {
+	dir := t.TempDir()
+	rfqPath := filepath.Join(dir, "rfq.yaml")
+	quotesPath := filepath.Join(dir, "quotes.yaml")
+	writeFile(t, rfqPath, "id: R\nbase_currency: USD\nitems:\n  - sku: X\n    quantity: 10\n")
+	writeFile(t, quotesPath,
+		"quotes:\n  - supplier: A\n    currency: USD\n    freight: \"0\"\n    items:\n"+
+			"      - sku: X\n        tiers:\n          - unit_price: \"1.00\"\n")
+
+	err := run([]string{"compare", "--rfq", rfqPath, "--quotes", quotesPath})
+	if err == nil {
+		t.Fatal("expected a validation error for an omitted tier min_qty, got none")
+	}
+	if !strings.Contains(err.Error(), "missing min_qty") {
+		t.Errorf("error %q does not mention the missing min_qty", err)
+	}
+}
