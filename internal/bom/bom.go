@@ -6,16 +6,20 @@
 //	garment quantity × consumption per garment × (1 + wastage_pct / 100)
 //
 // where the consumption per garment is either the declared per_unit amount or,
-// for a fabric specification, gsm × width_m × length_m / 1000 kilograms. Every
-// step stays in exact rational arithmetic; the only rounding is the final
-// ceiling to a whole order quantity, because the RFQ format counts integer
-// units and a buyer must never under-order a fractional demand.
+// for a fabric specification, the consumption derived from its mill properties
+// (model.ComponentConsumption): kilograms bought as gsm × width_m × length_m /
+// 1000, or metres bought as the marker length itself. The wastage allowance is
+// required on every component; an omitted one is a data error, never a silent
+// zero. Every step stays in exact rational arithmetic; the only rounding is
+// the final ceiling to a whole order quantity, because the RFQ format counts
+// integer units and a buyer must never under-order a fractional demand.
 package bom
 
 import (
 	"fmt"
 	"math/big"
 	"sort"
+	"strings"
 
 	"github.com/gencodiv/open-docket/internal/model"
 	"github.com/gencodiv/open-docket/internal/money"
@@ -105,34 +109,17 @@ func Rollup(b *model.BOM) (*model.RFQ, []ComponentRollup, error) {
 	return rfq, rollup, nil
 }
 
-// consumption returns the base consumption per garment, before wastage.
+// consumption returns the base consumption per garment, before wastage,
+// through the same derivation the loader validates.
 func consumption(c model.Component) (money.Amount, error) {
-	if c.Fabric != nil {
-		gsm, err := money.Parse(c.Fabric.GSM)
-		if err != nil {
-			return money.Amount{}, fmt.Errorf("fabric gsm: %w", err)
-		}
-		width, err := money.Parse(c.Fabric.WidthM)
-		if err != nil {
-			return money.Amount{}, fmt.Errorf("fabric width_m: %w", err)
-		}
-		length, err := money.Parse(c.Fabric.LengthM)
-		if err != nil {
-			return money.Amount{}, fmt.Errorf("fabric length_m: %w", err)
-		}
-		return gsm.Mul(width).Mul(length).Div(money.New(1000)), nil
-	}
-	a, err := money.Parse(c.PerUnit)
-	if err != nil {
-		return money.Amount{}, fmt.Errorf("per_unit: %w", err)
-	}
-	return a, nil
+	return model.ComponentConsumption(&c)
 }
 
-// wastagePct parses the optional wastage allowance; an omitted field is zero.
+// wastagePct parses the required wastage allowance. An omitted field is a data
+// error, never a silent zero: a buyer who means no wastage declares "0".
 func wastagePct(s string) (money.Amount, error) {
-	if s == "" {
-		return money.Zero(), nil
+	if strings.TrimSpace(s) == "" {
+		return money.Amount{}, fmt.Errorf("wastage_pct is required (declare \"0\" explicitly for no wastage)")
 	}
 	a, err := money.Parse(s)
 	if err != nil {

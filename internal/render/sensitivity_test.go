@@ -67,8 +67,86 @@ func TestSensitivityTableUnsolvableBreakEvenExplainsWhy(t *testing.T) {
 		t.Fatal(err)
 	}
 	table := Table(res, false)
-	if !strings.Contains(table, "no flip — both quotes are priced entirely in the base currency") {
-		t.Errorf("table missing the unsolvable explanation\n---\n%s", table)
+	if !strings.Contains(table, "Boreal vs Acme: no flip — both quotes are priced entirely in the base currency") {
+		t.Errorf("table missing the clean base-currency no-flip line\n---\n%s", table)
+	}
+	if strings.Contains(table, "on : no flip") {
+		t.Errorf("table must not name an empty shock currency\n---\n%s", table)
+	}
+}
+
+// TestSensitivityJSONOmitsUnsolvableBreakEvenNumbers is the regression for the
+// zero-filled numeric fields: when solvable is false the JSON must carry no
+// break_even_rate, break_even_multiplier or shift_pct key at all, so a
+// consumer can never read an invented crossing of 0.
+func TestSensitivityJSONOmitsUnsolvableBreakEvenNumbers(t *testing.T) {
+	rfq := &model.RFQ{ID: "R", BaseCurrency: "USD", Items: []model.RFQItem{{SKU: "X", Quantity: 10}}}
+	quotes := []model.Quote{
+		{Supplier: "Acme", Currency: "USD", Freight: "0", Items: []model.QuoteItem{{SKU: "X", UnitPrice: "10.00"}}},
+		{Supplier: "Boreal", Currency: "USD", Freight: "0", Items: []model.QuoteItem{{SKU: "X", UnitPrice: "12.00"}}},
+	}
+	fx, _ := money.Parse("10")
+	fr, _ := money.Parse("20")
+	res, err := calc.CompareWithOptions(rfq, quotes, rates.Builtin(),
+		calc.PriceOptions{Sensitivity: &calc.SensitivityOptions{FXShockPct: fx, FreightShockPct: fr}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := JSON(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatalf("invalid JSON: %v", err)
+	}
+	bes := m["sensitivity"].(map[string]any)["break_even"].([]any)
+	if len(bes) != 1 {
+		t.Fatalf("break_even = %d entries, want 1", len(bes))
+	}
+	be := bes[0].(map[string]any)
+	if be["solvable"] != false {
+		t.Fatalf("solvable = %v, want false", be["solvable"])
+	}
+	for _, key := range []string{"break_even_rate", "break_even_multiplier", "shift_pct"} {
+		if v, ok := be[key]; ok {
+			t.Errorf("unsolvable break-even must omit %q, got %v", key, v)
+		}
+	}
+}
+
+// TestSensitivityBreakEvenRateUnitFollowsBase checks the printed rate unit
+// with a non-USD base: the crossing is quoted in the base currency, so a USD
+// shock under --base EUR never prints the nonsense "1 USD = ... USD".
+//
+//	Base EUR. Acme USD 216.00 = 200.00 EUR; Boreal EUR 190.00 (winner).
+//	k = 0.95, so 1 USD = 0.95/1.08 = 0.8796 EUR at the crossing.
+func TestSensitivityBreakEvenRateUnitFollowsBase(t *testing.T) {
+	rfq := &model.RFQ{ID: "R", BaseCurrency: "EUR", Items: []model.RFQItem{{SKU: "X", Quantity: 10}}}
+	quotes := []model.Quote{
+		{Supplier: "Acme", Currency: "USD", Freight: "0", Items: []model.QuoteItem{{SKU: "X", UnitPrice: "21.60"}}},
+		{Supplier: "Boreal", Currency: "EUR", Freight: "0", Items: []model.QuoteItem{{SKU: "X", UnitPrice: "19.00"}}},
+	}
+	fx, _ := money.Parse("10")
+	fr, _ := money.Parse("20")
+	res, err := calc.CompareWithOptions(rfq, quotes, rates.Builtin(),
+		calc.PriceOptions{Sensitivity: &calc.SensitivityOptions{FXShockPct: fx, FreightShockPct: fr}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	table := Table(res, false)
+	if !strings.Contains(table, "Acme ties Boreal at 1 USD = 0.8796 EUR (rate ×0.95, shift -5.0000%, weaken)") {
+		t.Errorf("table missing the base-currency break-even line\n---\n%s", table)
+	}
+	if strings.Contains(table, "1 USD = 0.9500 USD") {
+		t.Errorf("table must not print a USD rate labelled USD\n---\n%s", table)
+	}
+	b, err := JSON(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"break_even_rate": "0.87963"`) {
+		t.Errorf("JSON break_even_rate must be the EUR value 0.95/1.08:\n%s", b)
 	}
 }
 

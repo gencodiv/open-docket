@@ -231,8 +231,11 @@ trace every rule back to a source rather than to an arbitrary choice.
   pattern area × GSM / 1000, with a cutting-wastage allowance applied on top;
   the wastage allowance is shown separately on the cost sheet.
   — *Design implication:* a `fabric` component derives kilograms from
-  `gsm × width_m × length_m / 1000`, and `wastage_pct` is a separate, explicit
-  field rather than a factor hidden inside the consumption.
+  `gsm × width_m × length_m / 1000` (the width may equally be declared in
+  millimetres as `width_mm`, exactly `width_mm / 1000` metres), and
+  `wastage_pct` is a separate, explicit field rather than a factor hidden
+  inside the consumption — required on every component, with zero wastage
+  declared as `"0"` rather than omitted.
 
 - **Weaverine — "Fabric consumption, garment markers and GSM"**
   <https://www.weaverine.com/blog/fabric-consumption-garment-marker>
@@ -282,8 +285,9 @@ trace every rule back to a source rather than to an arbitrary choice.
   <https://link.springer.com/content/pdf/10.1007/978-94-009-1806-1.pdf>
   — Derives break-even exchange rates for hedged versus unhedged positions,
   treating the exchange rate as a cost of production to be managed.
-  — *Design implication:* the break-even entry reports the rate itself (USD
-  per unit of the shock currency), the multiplier on the current rate, and the
+  — *Design implication:* the break-even entry reports the rate itself (base
+  currency per unit of the shock currency, so the trigger is quoted in the
+  currency the buyer ranks in), the multiplier on the current rate, and the
   percentage shift with its direction, so the figure can be compared directly
   with a quoted forward rate.
 
@@ -368,7 +372,7 @@ walks, so removing the seed fails the test rather than passing it vacuously.
 | Carry fractional quantities into the RFQ | Rejected. The RFQ `quantity` field is a strict positive integer, shared with every existing consumer; widening it to decimals would change a public format for one feature. |
 | Round to nearest | Rejected. Half the time it under-orders the demand the BOM just computed, which is the one error a procurement rollup must never make. |
 | Round down (floor) | Rejected. Systematically under-orders every fractional demand. |
-| Round up (ceiling), report the exact demand alongside | **Selected.** The buyer never under-orders; the stderr audit shows `622.08 kg -> 623`, so the ceiling is visible and auditable rather than hidden. |
+| Round up (ceiling), report the exact demand alongside | **Selected.** The buyer never under-orders; the stderr audit shows `622.08 kg -> 623`, so the ceiling is visible and auditable rather than hidden. The audit grows its decimal precision when needed, so a demand of `1.0000001 kg` never rounds to `1` beside an order of `2`. |
 
 ### BOM rollup: where wastage applies
 
@@ -377,6 +381,7 @@ walks, so removing the seed fails the test rather than passing it vacuously.
 | One wastage rate per component, applied to the aggregated demand | Rejected. Marker efficiency is a property of the garment being cut; two garments sharing a fabric legitimately waste different fractions. |
 | Wastage per garment, applied before extending by quantity and summing | **Selected.** Matches the cost-sheet practice in the ApparelSearch and Weaverine sources, and lets a shared SKU carry different allowances per garment. |
 | Wastage baked into `per_unit` | Rejected. Hiding the allowance inside the consumption makes the cost sheet unauditable; the sources show it separately, so the format does too. |
+| Omitted `wastage_pct` silently treated as zero | Rejected. An omitted allowance is indistinguishable from a forgotten one, and the cost sheet shows wastage explicitly; the field is required, and zero wastage is declared as `"0"`. |
 
 A shared component SKU must still declare one unit and one base consumption
 across garments: differing allowances are a cutting fact, differing consumption
@@ -387,12 +392,13 @@ rollup.
 
 | Option | Verdict |
 | --- | --- |
-| Always declare `per_unit` | Kept for trims and any length-based purchase, but it makes the buyer do the gsm arithmetic by hand — the error-prone step the tool exists to remove. |
-| Derive kilograms from `gsm × width_m × length_m / 1000` | **Selected** for fabric, per the marker-based formula in the sources. The three inputs are mill properties a buyer already has; the derivation is exact rational arithmetic. |
-| Support both on one component | Rejected. Ambiguous, exactly like `unit_price` plus `tiers` on a quote line. |
+| Always declare `per_unit` | Kept for trims and any non-fabric purchase, but it makes the buyer do the gsm arithmetic by hand — the error-prone step the tool exists to remove. |
+| Derive the consumption from `gsm`, width and marker length or mass | **Selected** for fabric, per the marker-based formula in the sources. The width is `width_m` or `width_mm` (exactly one; `width_mm / 1000` is the exact `width_m`), and the consumption is `length_m` or `consumption_kg` (exactly one; a mass converts to a length as `consumption_kg × 1000 / (width_m × gsm)`). The inputs are mill properties a buyer already has; the derivation is exact rational arithmetic. |
+| Support both on one component | Rejected. Ambiguous, exactly like `unit_price` plus `tiers` on a quote line; the same exactly-one rule applies to the width and consumption fields inside the fabric spec. |
 
-The derivation yields mass, so a `fabric` component must declare `unit: kg`; a
-length-based fabric purchase is a `per_unit` component. The tool does not model
+The unit selects what is purchased: `unit: kg` buys the derived mass
+`gsm × width_m × length_m / 1000`, and `unit: m` buys the marker length itself.
+Any other unit remains a `per_unit` component. The tool does not model
 shrinkage or dyeing loss — those belong in the declared wastage allowance.
 
 ### Sensitivity: scenario grid or analytical break-even
@@ -409,7 +415,7 @@ shrinkage or dyeing loss — those belong in the declared wastage allowance.
 | --- | --- |
 | Shock every non-base currency proportionally | Rejected for the break-even entry. Two quotes with the same currency mix scale together and never cross; the proportional shock cannot name the currency a buyer should hedge. |
 | Move one currency, hold every other rate | **Selected.** Each entry names the shock currency, the exact crossing rate and the shift direction — an actionable trigger for one hedging decision. The all-currency proportional shock remains available as the scenario grid's FX dimension. |
-| Report a crossing at a non-positive rate as a number | Rejected. A zero or negative rate is not a market state; the entry is marked unsolvable with the reason (identical exposures, or a crossing at or below zero). |
+| Report a crossing at a non-positive rate as a number | Rejected. A zero or negative rate is not a market state; the entry is marked unsolvable with the reason (identical exposures, or a crossing at or below zero), and its numeric fields (rate, multiplier, shift) are omitted from the serialised entry rather than zero-filled. |
 
 ## Design implications, summarised
 

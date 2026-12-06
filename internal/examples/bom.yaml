@@ -38,6 +38,7 @@ garments:
         description: "Woven brand label"
         unit: pcs
         per_unit: "1"
+        wastage_pct: "0"   # no wastage, declared explicitly
       - sku: ZIPPER
         description: "#5 coil zipper, 60 cm"
         unit: pcs
@@ -63,3 +64,4 @@ garments:
       - sku: LABEL-WOVEN
         unit: pcs
         per_unit: "1"
+        wastage_pct: "0"

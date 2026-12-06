@@ -2,6 +2,7 @@ package bom
 
 import (
 	"math"
+	"strings"
 	"testing"
 
 	"github.com/gencodiv/open-docket/internal/model"
@@ -27,7 +28,7 @@ func programmeBOM() *model.BOM {
 		WastagePct:  "8",
 	}
 	rib := model.Component{SKU: "RIB-CUFF", Unit: "m", PerUnit: "0.45", WastagePct: "5"}
-	label := model.Component{SKU: "LABEL-WOVEN", Unit: "pcs", PerUnit: "1"}
+	label := model.Component{SKU: "LABEL-WOVEN", Unit: "pcs", PerUnit: "1", WastagePct: "0"}
 	return &model.BOM{
 		ID:           "BOM-2026-001",
 		Title:        "Kids fleece programme",
@@ -107,7 +108,7 @@ func TestRollupCeilsFractionalDemand(t *testing.T) {
 		b := &model.BOM{
 			ID: "B", BaseCurrency: "USD",
 			Garments: []model.Garment{{SKU: "G", Quantity: tc.qty, Components: []model.Component{
-				{SKU: "C", Unit: "kg", PerUnit: tc.perUnit},
+				{SKU: "C", Unit: "kg", PerUnit: tc.perUnit, WastagePct: "0"},
 			}}},
 		}
 		_, rollup, err := Rollup(b)
@@ -137,7 +138,7 @@ func TestRollupWastageIsPerGarment(t *testing.T) {
 				{SKU: "C", Unit: "m", PerUnit: "1", WastagePct: "20"},
 			}},
 			{SKU: "G2", Quantity: 300, Components: []model.Component{
-				{SKU: "C", Unit: "m", PerUnit: "1"},
+				{SKU: "C", Unit: "m", PerUnit: "1", WastagePct: "0"},
 			}},
 		},
 	}
@@ -159,7 +160,7 @@ func TestRollupRejectsOverflowingDemand(t *testing.T) {
 	b := &model.BOM{
 		ID: "B", BaseCurrency: "USD",
 		Garments: []model.Garment{{SKU: "G", Quantity: model.Count(math.MaxInt64), Components: []model.Component{
-			{SKU: "C", Unit: "pcs", PerUnit: "2"},
+			{SKU: "C", Unit: "pcs", PerUnit: "2", WastagePct: "0"},
 		}}},
 	}
 	if _, _, err := Rollup(b); err == nil {
@@ -174,7 +175,7 @@ func TestRollupFabricDerivationIsExact(t *testing.T) {
 	b := &model.BOM{
 		ID: "B", BaseCurrency: "USD",
 		Garments: []model.Garment{{SKU: "TEE", Quantity: 800, Components: []model.Component{
-			{SKU: "F", Unit: "kg", Fabric: &model.FabricSpec{GSM: "180", WidthM: "1.7", LengthM: "0.9"}},
+			{SKU: "F", Unit: "kg", Fabric: &model.FabricSpec{GSM: "180", WidthM: "1.7", LengthM: "0.9"}, WastagePct: "0"},
 		}}},
 	}
 	_, rollup, err := Rollup(b)
@@ -186,5 +187,109 @@ func TestRollupFabricDerivationIsExact(t *testing.T) {
 	}
 	if rollup[0].OrderQty != 221 {
 		t.Errorf("order qty = %d, want 221", rollup[0].OrderQty)
+	}
+}
+
+// fabricBOM builds a one-garment programme around a single fabric component.
+func fabricBOM(unit string, fabric *model.FabricSpec, wastage string, qty model.Count) *model.BOM {
+	return &model.BOM{
+		ID: "B", BaseCurrency: "USD",
+		Garments: []model.Garment{{SKU: "G", Quantity: qty, Components: []model.Component{
+			{SKU: "F", Unit: unit, Fabric: fabric, WastagePct: wastage},
+		}}},
+	}
+}
+
+// TestRollupWidthMMIsExact checks that width_mm "1800" rolls up to exactly
+// the same demand as width_m "1.8": 320 gsm x 1.8 m x 1.25 m / 1000 = 0.72 kg
+// per garment, +8% wastage x 800 garments = 622.08 kg -> 623 kg.
+func TestRollupWidthMMIsExact(t *testing.T) {
+	_, byM, err := Rollup(fabricBOM("kg", &model.FabricSpec{GSM: "320", WidthM: "1.8", LengthM: "1.25"}, "8", 800))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, byMM, err := Rollup(fabricBOM("kg", &model.FabricSpec{GSM: "320", WidthMM: "1800", LengthM: "1.25"}, "8", 800))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if byM[0].Demand.Cmp(byMM[0].Demand) != 0 {
+		t.Errorf("width_mm demand = %s, want exactly %s (width_m)", byMM[0].Demand.Trimmed(6), byM[0].Demand.Trimmed(6))
+	}
+	if got := byMM[0].Demand.Trimmed(6); got != "622.08" {
+		t.Errorf("demand = %s, want 622.08", got)
+	}
+	if byMM[0].OrderQty != 623 || byM[0].OrderQty != 623 {
+		t.Errorf("order qty = %d / %d, want 623 for both width forms", byMM[0].OrderQty, byM[0].OrderQty)
+	}
+}
+
+// TestRollupFabricByLength checks unit m: the marker length itself is the
+// consumption. 1.25 m x 1.08 wastage x 800 garments = 1080 m exactly, whether
+// the width is declared in metres or millimetres.
+func TestRollupFabricByLength(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		fabric *model.FabricSpec
+	}{
+		{"width_m", &model.FabricSpec{GSM: "320", WidthM: "1.8", LengthM: "1.25"}},
+		{"width_mm", &model.FabricSpec{GSM: "320", WidthMM: "1800", LengthM: "1.25"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rfq, rollup, err := Rollup(fabricBOM("m", tc.fabric, "8", 800))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := rollup[0].Demand.Trimmed(6); got != "1080" {
+				t.Errorf("demand = %s, want 1080 m", got)
+			}
+			if rollup[0].OrderQty != 1080 || rollup[0].Unit != "m" {
+				t.Errorf("rollup = %d %s, want 1080 m", rollup[0].OrderQty, rollup[0].Unit)
+			}
+			if rfq.Items[0].Unit != "m" || int64(rfq.Items[0].Quantity) != 1080 {
+				t.Errorf("RFQ item = %+v, want 1080 m", rfq.Items[0])
+			}
+		})
+	}
+}
+
+// TestRollupConsumptionKGIsExact checks a fabric declared by mass: 0.72 kg at
+// 320 gsm and 1.8 m width is a 1.25 m marker (0.72 x 1000 / (1.8 x 320)).
+// Unit kg buys the declared mass (0.72 x 1.08 x 800 = 622.08 -> 623); unit m
+// buys the derived length (1.25 x 1.08 x 800 = 1080).
+func TestRollupConsumptionKGIsExact(t *testing.T) {
+	for _, tc := range []struct {
+		unit, demand string
+		qty          int64
+	}{
+		{"kg", "622.08", 623},
+		{"m", "1080", 1080},
+	} {
+		t.Run(tc.unit, func(t *testing.T) {
+			_, rollup, err := Rollup(fabricBOM(tc.unit, &model.FabricSpec{GSM: "320", WidthMM: "1800", ConsumptionKG: "0.72"}, "8", 800))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := rollup[0].Demand.Trimmed(6); got != tc.demand {
+				t.Errorf("demand = %s, want %s", got, tc.demand)
+			}
+			if rollup[0].OrderQty != tc.qty {
+				t.Errorf("order qty = %d, want %d", rollup[0].OrderQty, tc.qty)
+			}
+		})
+	}
+}
+
+// TestRollupRequiresWastage checks the rollup itself rejects an omitted
+// wastage allowance rather than silently treating it as zero.
+func TestRollupRequiresWastage(t *testing.T) {
+	b := &model.BOM{
+		ID: "B", BaseCurrency: "USD",
+		Garments: []model.Garment{{SKU: "G", Quantity: 10, Components: []model.Component{
+			{SKU: "C", Unit: "kg", PerUnit: "1"},
+		}}},
+	}
+	_, _, err := Rollup(b)
+	if err == nil || !strings.Contains(err.Error(), "wastage_pct") {
+		t.Errorf("omitted wastage: got %v, want an error mentioning wastage_pct", err)
 	}
 }

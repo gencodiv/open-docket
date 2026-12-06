@@ -10,6 +10,7 @@ import (
 
 	"github.com/gencodiv/open-docket/internal/examples"
 	"github.com/gencodiv/open-docket/internal/model"
+	"github.com/gencodiv/open-docket/internal/money"
 )
 
 // captureStdout runs fn with os.Stdout redirected to a pipe and returns the
@@ -26,6 +27,26 @@ func captureStdout(t *testing.T, fn func() error) (string, error) {
 	runErr := fn()
 	w.Close()
 	os.Stdout = old
+	out, rerr := io.ReadAll(r)
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+	return string(out), runErr
+}
+
+// captureStderr is captureStdout for the rollup audit, which goes to stderr
+// so stdout stays pipeable. It is not parallel-safe either.
+func captureStderr(t *testing.T, fn func() error) (string, error) {
+	t.Helper()
+	old := os.Stderr
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stderr = w
+	runErr := fn()
+	w.Close()
+	os.Stderr = old
 	out, rerr := io.ReadAll(r)
 	if rerr != nil {
 		t.Fatal(rerr)
@@ -555,5 +576,103 @@ func TestCompareRejectsOmittedTierMinQty(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "missing min_qty") {
 		t.Errorf("error %q does not mention the missing min_qty", err)
+	}
+}
+
+// TestBOMToRFQAuditKeepsFractionVisible is the regression for the misleading
+// ceiling audit: a demand of 1.0000001 kg orders 2 kg, and six-decimal
+// rounding must not print it as "1 kg -> 2" (or 1.9999999 as "2 kg -> 2").
+// The printed demand keeps its fraction and stays strictly below the order.
+func TestBOMToRFQAuditKeepsFractionVisible(t *testing.T) {
+	for _, tc := range []struct {
+		perUnit, wantDemand string
+		wantQty             string
+	}{
+		{"1.0000001", "1.0000001 kg", "-> 2"},
+		{"1.9999999", "1.9999999 kg", "-> 2"},
+		{"0.0000001", "0.0000001 kg", "-> 1"},
+		{"12", "12 kg", "-> 12"},
+	} {
+		t.Run(tc.perUnit, func(t *testing.T) {
+			dir := t.TempDir()
+			bomPath := filepath.Join(dir, "bom.yaml")
+			writeFile(t, bomPath, "id: B\nbase_currency: USD\ngarments:\n  - sku: G\n    quantity: 1\n    components:\n"+
+				"      - sku: C\n        unit: kg\n        per_unit: \""+tc.perUnit+"\"\n        wastage_pct: \"0\"\n")
+			var stderr string
+			_, err := captureStdout(t, func() error {
+				var runErr error
+				stderr, runErr = captureStderr(t, func() error {
+					return run([]string{"bom-to-rfq", "--bom", bomPath, "--out", filepath.Join(dir, "rfq.yaml")})
+				})
+				return runErr
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(stderr, tc.wantDemand) || !strings.Contains(stderr, tc.wantQty) {
+				t.Errorf("audit = %q, want demand %q and order %q", stderr, tc.wantDemand, tc.wantQty)
+			}
+		})
+	}
+}
+
+// TestDemandTextFallsBackToExactFraction checks the audit never hides a
+// fraction: a demand with more than 60 decimal places prints as its exact
+// rational rather than a rounded integer beside the ceiling.
+func TestDemandTextFallsBackToExactFraction(t *testing.T) {
+	demand, err := money.Parse("1." + strings.Repeat("0", 60) + "1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := demandText(demand, 2)
+	if got != demand.Rat().RatString() {
+		t.Errorf("demandText = %q, want the exact fraction %q", got, demand.Rat().RatString())
+	}
+	if strings.Contains(got, ".") {
+		t.Errorf("fraction fallback must not be a decimal: %q", got)
+	}
+}
+
+// TestBOMToRFQRejectsOmittedWastage verifies an omitted wastage_pct is a
+// validation error at the CLI boundary. main turns any error from run into
+// exit status 2, so this is the exit-2 path; an explicit "0" stays valid.
+func TestBOMToRFQRejectsOmittedWastage(t *testing.T) {
+	dir := t.TempDir()
+	bomPath := filepath.Join(dir, "bom.yaml")
+	writeFile(t, bomPath, "id: B\nbase_currency: USD\ngarments:\n  - sku: G\n    quantity: 1\n    components:\n"+
+		"      - sku: C\n        unit: kg\n        per_unit: \"1\"\n")
+	err := run([]string{"bom-to-rfq", "--bom", bomPath})
+	if err == nil || !strings.Contains(err.Error(), "wastage_pct") {
+		t.Errorf("omitted wastage_pct: got %v, want an error mentioning wastage_pct", err)
+	}
+}
+
+// TestCompareSensitivityBaseEURRateUnit checks the printed break-even unit
+// through the public CLI with --base EUR: a USD shock must be quoted in EUR,
+// never as "1 USD = ... USD".
+//
+//	Acme USD 10 x 21.60 = 216.00 USD = 200.00 EUR; Boreal EUR 190.00 (winner).
+//	k = 0.95, so 1 USD = 0.95/1.08 = 0.8796 EUR at the crossing.
+func TestCompareSensitivityBaseEURRateUnit(t *testing.T) {
+	dir := t.TempDir()
+	rfq := filepath.Join(dir, "rfq.yaml")
+	quotes := filepath.Join(dir, "quotes.yaml")
+	writeFile(t, rfq, "id: R\nbase_currency: USD\nitems:\n  - sku: X\n    quantity: 10\n")
+	writeFile(t, quotes, "quotes:\n"+
+		"  - supplier: Acme\n    currency: USD\n    freight: \"0\"\n    items:\n"+
+		"      - sku: X\n        unit_price: \"21.60\"\n"+
+		"  - supplier: Boreal\n    currency: EUR\n    freight: \"0\"\n    items:\n"+
+		"      - sku: X\n        unit_price: \"19.00\"\n")
+	out, err := captureStdout(t, func() error {
+		return run([]string{"compare", "--rfq", rfq, "--quotes", quotes, "--base", "EUR", "--sensitivity"})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "Acme ties Boreal at 1 USD = 0.8796 EUR (rate ×0.95, shift -5.0000%, weaken)") {
+		t.Errorf("output missing the EUR-quoted break-even line:\n%s", out)
+	}
+	if strings.Contains(out, "1 USD = 0.9500 USD") {
+		t.Errorf("output must not print a USD rate labelled USD:\n%s", out)
 	}
 }

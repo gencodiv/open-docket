@@ -87,17 +87,22 @@ type BreakEven struct {
 	RunnerUp      string `json:"runner_up" yaml:"runner_up"`
 	ShockCurrency string `json:"shock_currency" yaml:"shock_currency"`
 	// Solvable is false when no positive rate of ShockCurrency changes the
-	// ranking, and Reason says why.
+	// ranking, and Reason says why. The numeric fields below are pointers so
+	// an unsolvable entry omits them entirely rather than serialising a zero
+	// that could be read as a real rate.
 	Solvable bool   `json:"solvable" yaml:"solvable"`
 	Reason   string `json:"reason,omitempty" yaml:"reason,omitempty"`
 	// Multiplier is the exact factor ShockCurrency's rate must reach for the
-	// two landed costs to be equal.
-	Multiplier money.Amount `json:"break_even_multiplier,omitempty" yaml:"break_even_multiplier,omitempty"`
-	// Rate is the USD value of one unit of ShockCurrency at that point.
-	Rate money.Amount `json:"break_even_rate,omitempty" yaml:"break_even_rate,omitempty"`
+	// two landed costs to be equal. Set only when Solvable.
+	Multiplier *money.Amount `json:"break_even_multiplier,omitempty" yaml:"break_even_multiplier,omitempty"`
+	// Rate is the base-currency value of one unit of ShockCurrency at that
+	// point, so the trigger is quoted in the currency the comparison ranks
+	// in. Set only when Solvable.
+	Rate *money.Amount `json:"break_even_rate,omitempty" yaml:"break_even_rate,omitempty"`
 	// ShiftPct is (Multiplier - 1) * 100: the percentage move from the current
-	// rate. It is negative when the currency must weaken.
-	ShiftPct money.Amount `json:"shift_pct,omitempty" yaml:"shift_pct,omitempty"`
+	// rate. It is negative when the currency must weaken. Set only when
+	// Solvable.
+	ShiftPct *money.Amount `json:"shift_pct,omitempty" yaml:"shift_pct,omitempty"`
 	// Direction is "strengthen" when the rate must rise, "weaken" when it must
 	// fall, and "none" when the two quotes already tie.
 	Direction string `json:"direction,omitempty" yaml:"direction,omitempty"`
@@ -306,12 +311,16 @@ func breakEven(winner string, w, r QuoteResult, base string, rt *rates.Table) []
 			continue
 		}
 		be.Solvable = true
-		be.Multiplier = k
-		be.ShiftPct = k.Sub(money.New(1)).MulInt(100)
-		if rate, ok := rt.Rates[c]; ok {
-			be.Rate = rate.Mul(k)
-		}
-		switch be.ShiftPct.Sign() {
+		be.Multiplier = &k
+		shift := k.Sub(money.New(1)).MulInt(100)
+		be.ShiftPct = &shift
+		// Every exposed currency has a rate (the engine rejects unknown
+		// currencies before ranking), so the crossing rate expressed in the
+		// base currency is always defined. The base rate is held by the
+		// shock, so it scales the crossing by the same multiplier k.
+		rate := rt.Rates[c].Mul(k).Div(rt.Rates[base])
+		be.Rate = &rate
+		switch shift.Sign() {
 		case 0:
 			be.Direction = DirectionNone
 		case 1:

@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/gencodiv/open-docket/internal/money"
 )
 
 func writeBOM(t *testing.T, content string) string {
@@ -55,8 +57,13 @@ func TestLoadBOMRejectsInvalid(t *testing.T) {
 		{"missing consumption", strings.Replace(validBOM, "        per_unit: \"0.5\"\n", "", 1), "missing per_unit"},
 		{"ambiguous consumption", strings.Replace(validBOM, "        per_unit: \"0.5\"", "        per_unit: \"0.5\"\n        fabric:\n          gsm: \"320\"\n          width_m: \"1.8\"\n          length_m: \"1.25\"", 1), "ambiguous consumption"},
 		{"zero per_unit", strings.Replace(validBOM, "per_unit: \"0.5\"", "per_unit: \"0\"", 1), "per_unit must be > 0"},
-		{"fabric not kg", strings.Replace(validBOM, "        unit: m\n        per_unit: \"0.5\"", "        unit: m\n        fabric:\n          gsm: \"320\"\n          width_m: \"1.8\"\n          length_m: \"1.25\"", 1), "unit must be \"kg\""},
-		{"fabric missing width", "id: B\nbase_currency: USD\ngarments:\n  - sku: G\n    quantity: 1\n    components:\n      - sku: F\n        unit: kg\n        fabric:\n          gsm: \"320\"\n          length_m: \"1.25\"\n", "fabric width_m is required"},
+		{"fabric not kg or m", strings.Replace(validBOM, "        unit: m\n        per_unit: \"0.5\"", "        unit: pcs\n        fabric:\n          gsm: \"320\"\n          width_m: \"1.8\"\n          length_m: \"1.25\"", 1), "unit must be \"kg\" or \"m\""},
+		{"fabric missing width", "id: B\nbase_currency: USD\ngarments:\n  - sku: G\n    quantity: 1\n    components:\n      - sku: F\n        unit: kg\n        fabric:\n          gsm: \"320\"\n          length_m: \"1.25\"\n        wastage_pct: \"0\"\n", "fabric requires width_m or width_mm"},
+		{"fabric both widths", "id: B\nbase_currency: USD\ngarments:\n  - sku: G\n    quantity: 1\n    components:\n      - sku: F\n        unit: kg\n        fabric:\n          gsm: \"320\"\n          width_m: \"1.8\"\n          width_mm: \"1800\"\n          length_m: \"1.25\"\n        wastage_pct: \"0\"\n", "width_m and width_mm are mutually exclusive"},
+		{"fabric both length sources", "id: B\nbase_currency: USD\ngarments:\n  - sku: G\n    quantity: 1\n    components:\n      - sku: F\n        unit: kg\n        fabric:\n          gsm: \"320\"\n          width_m: \"1.8\"\n          length_m: \"1.25\"\n          consumption_kg: \"0.72\"\n        wastage_pct: \"0\"\n", "length_m and consumption_kg are mutually exclusive"},
+		{"fabric missing length", "id: B\nbase_currency: USD\ngarments:\n  - sku: G\n    quantity: 1\n    components:\n      - sku: F\n        unit: kg\n        fabric:\n          gsm: \"320\"\n          width_m: \"1.8\"\n        wastage_pct: \"0\"\n", "fabric requires length_m or consumption_kg"},
+		{"missing wastage", strings.Replace(validBOM, "        wastage_pct: \"5\"\n", "", 1), "missing wastage_pct"},
+		{"empty wastage", strings.Replace(validBOM, "wastage_pct: \"5\"", "wastage_pct: \"\"", 1), "missing wastage_pct"},
 		{"fabric zero gsm", "id: B\nbase_currency: USD\ngarments:\n  - sku: G\n    quantity: 1\n    components:\n      - sku: F\n        unit: kg\n        fabric:\n          gsm: \"0\"\n          width_m: \"1.8\"\n          length_m: \"1.25\"\n", "fabric gsm must be > 0"},
 		{"wastage above 100", strings.Replace(validBOM, "wastage_pct: \"5\"", "wastage_pct: \"101\"", 1), "between 0 and 100"},
 		{"negative wastage", strings.Replace(validBOM, "wastage_pct: \"5\"", "wastage_pct: \"-5\"", 1), "between 0 and 100"},
@@ -136,5 +143,63 @@ garments:
 	f := b.Garments[0].Components[0].Fabric
 	if f == nil || f.GSM != "320" || f.WidthM != "1.8" || f.LengthM != "1.25" {
 		t.Errorf("fabric spec = %+v", f)
+	}
+}
+
+// TestLoadBOMFabricFormsAccepted checks the accepted fabric declarations:
+// width in metres or millimetres, consumption as marker length or mass, and
+// buying in kilograms or metres. An explicit wastage_pct: "0" is valid.
+func TestLoadBOMFabricFormsAccepted(t *testing.T) {
+	for _, tc := range []struct{ name, unit, fabric string }{
+		{"width_mm kg", "kg", "gsm: \"320\"\n          width_mm: \"1800\"\n          length_m: \"1.25\""},
+		{"length_m m", "m", "gsm: \"320\"\n          width_m: \"1.8\"\n          length_m: \"1.25\""},
+		{"consumption_kg m", "m", "gsm: \"320\"\n          width_mm: \"1800\"\n          consumption_kg: \"0.72\""},
+		{"consumption_kg kg", "kg", "gsm: \"320\"\n          width_m: \"1.8\"\n          consumption_kg: \"0.72\""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			content := "id: B\nbase_currency: USD\ngarments:\n  - sku: G\n    quantity: 10\n    components:\n" +
+				"      - sku: F\n        unit: " + tc.unit + "\n        fabric:\n          " + tc.fabric + "\n        wastage_pct: \"0\"\n"
+			if _, err := LoadBOM(writeBOM(t, content)); err != nil {
+				t.Errorf("valid fabric form rejected: %v", err)
+			}
+		})
+	}
+}
+
+// TestLoadBOMWidthMMEqualsWidthM checks the exact conversion: width_mm "1800"
+// derives the same consumption as width_m "1.8", to the rational.
+func TestLoadBOMWidthMMEqualsWidthM(t *testing.T) {
+	consumption := func(widthField string) money.Amount {
+		t.Helper()
+		b, err := LoadBOM(writeBOM(t, `id: B
+base_currency: USD
+garments:
+  - sku: G
+    quantity: 10
+    components:
+      - sku: F
+        unit: kg
+        fabric:
+          gsm: "320"
+          `+widthField+`
+          length_m: "1.25"
+        wastage_pct: "8"
+`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		a, err := ComponentConsumption(&b.Garments[0].Components[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	m := consumption("width_m: \"1.8\"")
+	mm := consumption("width_mm: \"1800\"")
+	if m.Cmp(mm) != 0 {
+		t.Errorf("width_mm 1800 consumption = %s, want exactly %s (width_m 1.8)", mm.Trimmed(6), m.Trimmed(6))
+	}
+	if got := m.Trimmed(6); got != "0.72" {
+		t.Errorf("consumption = %s, want 0.72 kg per garment", got)
 	}
 }

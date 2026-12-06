@@ -307,7 +307,7 @@ garments:
         unit: kg
         fabric:                  # mass derived from mill properties
           gsm: "320"             # grams per square metre
-          width_m: "1.8"         # usable roll width
+          width_m: "1.8"         # usable roll width (or width_mm: "1800")
           length_m: "1.25"       # marker length per garment
         wastage_pct: "8"
       - sku: ZIPPER
@@ -321,13 +321,21 @@ Rules, all enforced at load time:
 - A component declares its consumption in **exactly one** of two ways: a flat
   `per_unit` amount in `unit`, or a `fabric` specification. Both is ambiguous;
   neither is incomplete.
-- A fabric specification derives **kilograms**:
-  `gsm × width_m × length_m / 1000`, so `unit` must be `kg`. For a
-  length-based consumption, use `per_unit` instead.
-- `wastage_pct` is an exact decimal in `[0, 100]`, applied to the consumption
-  **per garment before** extending by the garment quantity. Two garments may
-  share a component SKU with different wastage allowances — marker efficiency
-  belongs to the garment being cut.
+- A fabric specification declares `gsm`, a usable roll width as **either**
+  `width_m` (metres) **or** `width_mm` (millimetres) — exactly one, with
+  `width_mm: "1800"` exactly equal to `width_m: "1.8"` — and the consumption
+  per garment as **either** `length_m` (marker length, metres) **or**
+  `consumption_kg` (mass, kilograms), exactly one. A declared mass converts to
+  a length as `consumption_kg × 1000 / (width_m × gsm)`. The component's unit
+  selects what is purchased: `unit: kg` buys the derived mass
+  `gsm × width_m × length_m / 1000`; `unit: m` buys the marker length itself.
+  Any other unit uses `per_unit`.
+- `wastage_pct` is **required** on every component: an exact decimal in
+  `[0, 100]`, applied to the consumption **per garment before** extending by
+  the garment quantity. An omitted or empty `wastage_pct` is rejected —
+  declare `"0"` explicitly for no wastage; the tool never silently defaults
+  it. Two garments may share a component SKU with different wastage
+  allowances — marker efficiency belongs to the garment being cut.
 - A component SKU shared across garments must declare the **same unit and the
   same base consumption**; a mismatch is rejected rather than silently added.
 - Garment SKUs are unique, quantities are positive integers, and unknown keys
@@ -337,7 +345,9 @@ The rollup sums `garment quantity × consumption × (1 + wastage/100)` over all
 garments in exact rational arithmetic, then rounds **up** to a whole order
 quantity — the RFQ format counts integer units, and a buyer must never
 under-order a fractional demand. The exact demand is printed to stderr next to
-the rounded quantity, so the ceiling is auditable:
+the rounded quantity, so the ceiling is auditable. When the ceiling fires, the
+audit prints enough decimals to keep the fraction visible: a demand of
+`1.0000001 kg` never rounds to `1` beside an order of `2`.
 
 ```text
 Component rollup (exact demand -> order quantity, rounded up):
@@ -565,7 +575,7 @@ open-docket compare --rfq rfq.yaml --quotes quotes.yaml --rates rates.yaml \
 | --- | --- | --- | --- | --- |
 | `FABRIC-FLEECE-320` | `320 × 1.8 × 1.25 / 1000 = 0.72 kg` | 8% → `0.7776 kg` | `0.7776 × 800 = 622.08 kg` | **623 kg** (ceiling) |
 | `RIB-CUFF` | `0.45 m` | 5% → `0.4725 m` | `0.4725 × 800 = 378 m` | **378 m** |
-| `LABEL-WOVEN` | `1 pc` | — | `800 pcs` | **800 pcs** |
+| `LABEL-WOVEN` | `1 pc` | 0% (explicit) | `800 pcs` | **800 pcs** |
 | `ZIPPER` (hoodie only) | `1 pc` | 2% → `1.02 pcs` | `1.02 × 500 = 510 pcs` | **510 pcs** |
 
 **Ranking.**
@@ -615,6 +625,13 @@ printf 'rates:\n  EUR: "1.05"\n' > rates-be.yaml
 open-docket compare --rfq rfq.yaml --quotes quotes.yaml --rates rates-be.yaml
 # both quotes land at 3780.00 USD
 ```
+
+The break-even rate is reported in the comparison's **base currency** (here
+USD; under `--base EUR` the crossing is quoted as EUR per unit of the shock
+currency, never a USD figure labelled USD). An unsolvable crossing carries
+`solvable: false` with a reason and **omits** `break_even_rate`,
+`break_even_multiplier` and `shift_pct` entirely, so an absent flip is never
+mistaken for a rate of zero.
 
 ## Command reference
 
@@ -755,10 +772,12 @@ Everything added in this release is optional and additive.
   netting and lead-time offsetting are out of scope. The output is gross
   procurement demand, rounded up to whole units — fractional kilograms are
   ceiled, never carried into the RFQ as decimals.
-- **Fabric derivation is mass-based.** `fabric` derives kilograms from gsm,
-  width and marker length; it does not model shrinkage, dyeing loss or
-  size-ratio weighting beyond the wastage allowance you declare. A
-  length-based fabric purchase uses `per_unit` instead.
+- **Fabric derivation is mill-property based.** `fabric` derives consumption
+  from gsm, width (`width_m` or `width_mm`) and marker length or mass
+  (`length_m` or `consumption_kg`), bought in kilograms (`unit: kg`) or metres
+  (`unit: m`); it does not model shrinkage, dyeing loss or size-ratio
+  weighting beyond the wastage allowance you declare. Any other unit uses
+  `per_unit`.
 - **Break-even moves one currency at a time.** Each entry holds every other
   rate fixed; correlated cross-rate moves are not modelled. The scenario grid
   shocks all non-base currencies together, which is a different question from

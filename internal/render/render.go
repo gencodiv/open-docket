@@ -254,8 +254,9 @@ func renderSplit(b *strings.Builder, res *calc.Result) {
 // renderSensitivity writes the FX and freight sensitivity section: the
 // landed-cost envelope per compliant quote, the nine-scenario grid with its
 // winners, and the analytical break-even rates. A break-even entry names the
-// rate at which the runner-up ties the winner when only that one currency
-// moves; an unsolvable entry says why no rate can flip the pair.
+// rate (in the base currency) at which the runner-up ties the winner when only
+// that one currency moves; an unsolvable entry says why no rate can flip the
+// pair.
 func renderSensitivity(b *strings.Builder, res *calc.Result) {
 	s := res.Sensitivity
 	fmt.Fprintf(b, "\nFX & freight sensitivity (FX ±%s%%, freight ±%s%%):\n",
@@ -298,16 +299,23 @@ func renderSensitivity(b *strings.Builder, res *calc.Result) {
 	fmt.Fprintf(b, "\n  Break-even (one currency moves, every other rate held):\n")
 	for _, be := range s.BreakEven {
 		if !be.Solvable {
-			fmt.Fprintf(b, "    %s vs %s on %s: no flip — %s\n",
-				be.RunnerUp, be.Winner, be.ShockCurrency, be.Reason)
+			if be.ShockCurrency == "" {
+				// Both quotes are purely in the base currency: there is no
+				// shock currency to name, so the line carries no "on" clause.
+				fmt.Fprintf(b, "    %s vs %s: no flip — %s\n",
+					be.RunnerUp, be.Winner, be.Reason)
+			} else {
+				fmt.Fprintf(b, "    %s vs %s on %s: no flip — %s\n",
+					be.RunnerUp, be.Winner, be.ShockCurrency, be.Reason)
+			}
 			continue
 		}
 		shift := be.ShiftPct.String(4)
 		if be.ShiftPct.Sign() > 0 {
 			shift = "+" + shift
 		}
-		fmt.Fprintf(b, "    %s ties %s at 1 %s = %s USD (rate ×%s, shift %s%%, %s)\n",
-			be.RunnerUp, be.Winner, be.ShockCurrency, be.Rate.String(4),
+		fmt.Fprintf(b, "    %s ties %s at 1 %s = %s %s (rate ×%s, shift %s%%, %s)\n",
+			be.RunnerUp, be.Winner, be.ShockCurrency, be.Rate.String(4), res.BaseCurrency,
 			be.Multiplier.Trimmed(6), shift, be.Direction)
 	}
 }
@@ -582,10 +590,10 @@ func CSV(res *calc.Result) ([]byte, error) {
 }
 
 // breakEvenCSV renders one quote's solvable break-even entries as four cells:
-// the shock currencies, the break-even rates, the percentage shifts and the
-// directions, each list joined with ";" in the same order. Unsolvable entries
-// are omitted here — their explanation lives in the table and JSON — so an
-// absent flip is never mistaken for a rate of 0.00.
+// the shock currencies, the break-even rates (in the base currency), the
+// percentage shifts and the directions, each list joined with ";" in the same
+// order. Unsolvable entries are omitted here — their explanation lives in the
+// table and JSON — so an absent flip is never mistaken for a rate of 0.00.
 //
 // Every cell passes through csvSafe: currency codes are free-form input, and
 // a negative shift opens with "-", which the injection guard neutralises.

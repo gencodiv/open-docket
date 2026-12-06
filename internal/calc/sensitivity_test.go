@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/gencodiv/open-docket/internal/model"
 	"github.com/gencodiv/open-docket/internal/money"
 	"github.com/gencodiv/open-docket/internal/rates"
@@ -219,6 +221,9 @@ func TestSensitivityBreakEvenIsExact(t *testing.T) {
 	if !be.Solvable {
 		t.Fatalf("break-even unsolvable: %s", be.Reason)
 	}
+	if be.Multiplier == nil || be.Rate == nil || be.ShiftPct == nil {
+		t.Fatalf("solvable break-even must carry multiplier, rate and shift: %+v", be)
+	}
 	if got := be.Multiplier.Trimmed(6); got != "0.972222" {
 		t.Errorf("multiplier = %s, want 0.972222", got)
 	}
@@ -233,10 +238,11 @@ func TestSensitivityBreakEvenIsExact(t *testing.T) {
 	}
 
 	// The independent check: price the same quotes at the break-even rate and
-	// the two landed costs must be equal.
+	// the two landed costs must be equal. The base is USD, so the reported
+	// rate is the USD-anchored EUR rate itself.
 	tbl := &rates.Table{Date: "break-even", Rates: map[string]money.Amount{
 		"USD": mustAmount(t, "1"),
-		"EUR": be.Rate,
+		"EUR": *be.Rate,
 	}}
 	tie, err := Compare(sensRFQ(), sensQuotes(), tbl)
 	if err != nil {
@@ -277,6 +283,9 @@ func TestSensitivityBreakEvenOnBothDirections(t *testing.T) {
 	if be.Solvable {
 		t.Fatalf("two pure-EUR quotes cannot flip: %+v", be)
 	}
+	if be.Multiplier != nil || be.Rate != nil || be.ShiftPct != nil {
+		t.Errorf("unsolvable break-even must carry no numeric fields: %+v", be)
+	}
 	if !strings.Contains(be.Reason, "non-positive rate") {
 		t.Errorf("reason = %q, want it to explain the zero-rate crossing", be.Reason)
 	}
@@ -300,6 +309,83 @@ func TestSensitivityBreakEvenInBaseCurrencyOnly(t *testing.T) {
 	be := res.Sensitivity.BreakEven[0]
 	if be.Solvable || !strings.Contains(be.Reason, "base currency") {
 		t.Errorf("break-even = %+v, want an unsolvable base-currency explanation", be)
+	}
+	if be.Multiplier != nil || be.Rate != nil || be.ShiftPct != nil {
+		t.Errorf("unsolvable break-even must carry no numeric fields: %+v", be)
+	}
+}
+
+// TestSensitivityUnsolvableBreakEvenOmitsNumbersInYAML checks the serialised
+// form of the nil numeric fields: an unsolvable entry must not emit a zero
+// rate, multiplier or shift that a consumer could read as a real crossing.
+func TestSensitivityUnsolvableBreakEvenOmitsNumbersInYAML(t *testing.T) {
+	quotes := []model.Quote{
+		{Supplier: "Acme", Currency: "USD", Freight: "0", Items: []model.QuoteItem{{SKU: "X", UnitPrice: "10.00"}}},
+		{Supplier: "Boreal", Currency: "USD", Freight: "0", Items: []model.QuoteItem{{SKU: "X", UnitPrice: "12.00"}}},
+	}
+	res, err := CompareWithOptions(sensRFQ(), quotes, rates.Builtin(),
+		PriceOptions{Sensitivity: sensOptions(t, "10", "20")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := yaml.Marshal(res.Sensitivity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"break_even_rate", "break_even_multiplier", "shift_pct"} {
+		if strings.Contains(string(b), key) {
+			t.Errorf("unsolvable YAML break-even must omit %q:\n%s", key, b)
+		}
+	}
+	if !strings.Contains(string(b), "solvable: false") {
+		t.Errorf("YAML break-even must still report solvable: false:\n%s", b)
+	}
+}
+
+// TestSensitivityBreakEvenRateIsInBaseCurrency checks the rate unit when the
+// base is not USD: the reported crossing rate is the base-currency value of
+// one unit of the shock currency, never a USD figure mislabelled as USD.
+//
+//	Base EUR. Acme USD 10 x 21.60 = 216.00 USD = 200.00 EUR (at 1.08).
+//	Boreal EUR 10 x 19.00 = 190.00 EUR (winner).
+//	k = 1 - (200 - 190) / 200 = 0.95, so the USD-anchored USD rate reaches
+//	0.95 and 1 USD = 0.95 / 1.08 = 95/108 EUR at the crossing.
+func TestSensitivityBreakEvenRateIsInBaseCurrency(t *testing.T) {
+	rfq := &model.RFQ{ID: "R", BaseCurrency: "EUR", Items: []model.RFQItem{{SKU: "X", Quantity: 10}}}
+	quotes := []model.Quote{
+		{Supplier: "Acme", Currency: "USD", Freight: "0", Items: []model.QuoteItem{{SKU: "X", UnitPrice: "21.60"}}},
+		{Supplier: "Boreal", Currency: "EUR", Freight: "0", Items: []model.QuoteItem{{SKU: "X", UnitPrice: "19.00"}}},
+	}
+	res, err := CompareWithOptions(rfq, quotes, rates.Builtin(),
+		PriceOptions{Sensitivity: sensOptions(t, "10", "20")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Sensitivity.BreakEven) != 1 {
+		t.Fatalf("break-even entries = %d, want 1", len(res.Sensitivity.BreakEven))
+	}
+	be := res.Sensitivity.BreakEven[0]
+	if !be.Solvable || be.ShockCurrency != "USD" {
+		t.Fatalf("break-even = %+v, want a solvable USD crossing", be)
+	}
+	want := mustAmount(t, "0.95").Div(mustAmount(t, "1.08"))
+	if be.Rate == nil || be.Rate.Cmp(want) != 0 {
+		t.Errorf("break-even rate = %v, want 0.95/1.08 EUR per USD", be.Rate)
+	}
+	if be.Multiplier == nil || be.Multiplier.Cmp(mustAmount(t, "0.95")) != 0 {
+		t.Errorf("multiplier = %v, want 0.95", be.Multiplier)
+	}
+
+	// The independent check: hold EUR, move the USD-anchored USD rate to the
+	// solved multiplier, and the two landed costs must tie in EUR.
+	tbl := rates.Builtin().Shock("EUR", money.New(-5))
+	tie, err := Compare(rfq, quotes, tbl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tie.Quotes[0].LandedCost.Cmp(tie.Quotes[1].LandedCost) != 0 {
+		t.Errorf("at the break-even rate the quotes must tie, got %s and %s EUR",
+			tie.Quotes[0].LandedCost.String(4), tie.Quotes[1].LandedCost.String(4))
 	}
 }
 
