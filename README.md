@@ -286,7 +286,7 @@ make build     # go build -o bin/open-docket ./cmd/open-docket
 
 ## License
 
-Copyright (c) 2026 Genco Divrikli.
+Copyright (c) 2024-2026 Genco Divrikli.
 
 Dual-licensed:
 
