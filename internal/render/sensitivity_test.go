@@ -426,9 +426,41 @@ func TestSensitivityTinyPositiveBreakEvenNeverPrintsZero(t *testing.T) {
 	if strings.Contains(table, "rate ×0,") {
 		t.Errorf("table must not round positive multiplier to 0:\n%s", table)
 	}
+	if strings.Contains(table, "-100.0000%") {
+		t.Errorf("table must not round positive-rate shift to -100.0000%%:\n%s", table)
+	}
 
 	_, rows := sensCSV(t, res)
 	if got := rows["Boreal"][24]; got != "0.0000001" {
 		t.Errorf("CSV break_even_rate = %q, want 0.0000001", got)
+	}
+	if got := rows["Boreal"][25]; got == "'-100.0000" || !strings.HasPrefix(got, "'-99.99999") {
+		t.Errorf("CSV break_even_shift_pct = %q, want '-99.99999...", got)
+	}
+}
+
+// TestOrdinaryTinyMonetaryAmountStaysSixDecimalInJSON checks that the
+// BreakEven precision expansion does not alter ordinary monetary JSON fields:
+// a 10^-61 unit price without sensitivity still serialises as a 6-decimal
+// string ("0"), never as a slash fraction.
+func TestOrdinaryTinyMonetaryAmountStaysSixDecimalInJSON(t *testing.T) {
+	tiny := "0." + strings.Repeat("0", 60) + "1"
+	rfq := &model.RFQ{ID: "R", BaseCurrency: "USD", Items: []model.RFQItem{{SKU: "X", Quantity: 1}}}
+	quotes := []model.Quote{
+		{Supplier: "Acme", Currency: "USD", Freight: "0", Items: []model.QuoteItem{{SKU: "X", UnitPrice: tiny}}},
+	}
+	res, err := calc.Compare(rfq, quotes, rates.Builtin())
+	if err != nil {
+		t.Fatal(err)
+	}
+	jb, err := JSON(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(jb), "/") {
+		t.Errorf("ordinary monetary JSON must never contain slash fractions:\n%s", jb)
+	}
+	if !strings.Contains(string(jb), `"total_landed_cost": "0"`) {
+		t.Errorf("expected 6-decimal rounded monetary cost \"0\":\n%s", jb)
 	}
 }

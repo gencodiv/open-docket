@@ -179,9 +179,8 @@ func (a Amount) Trimmed(decimals int) string {
 }
 
 // NonZeroTrimmed formats a like Trimmed(minDecimals), except that a non-zero
-// value whose magnitude would round to zero at minDecimals expands its
-// precision to keep the value visibly non-zero (up to 60 decimal places,
-// falling back to the exact reduced fraction below 10^-60).
+// value whose magnitude would round to zero at minDecimals expands its decimal
+// precision so the formatted decimal string is never zero.
 func (a Amount) NonZeroTrimmed(minDecimals int) string {
 	if minDecimals < 0 {
 		minDecimals = 0
@@ -189,19 +188,12 @@ func (a Amount) NonZeroTrimmed(minDecimals int) string {
 	if a.Sign() == 0 || a.Round(minDecimals).Sign() != 0 {
 		return a.Trimmed(minDecimals)
 	}
-	d, ok := a.firstNonZeroDecimals(minDecimals)
-	if !ok {
-		return a.Rat().RatString()
-	}
-	prec := d + 5
-	if prec > 60 {
-		prec = 60
-	}
-	return a.Trimmed(prec)
+	d := a.firstNonZeroDecimals(minDecimals)
+	return a.Trimmed(d + 5)
 }
 
 // NonZeroString formats a like String(minDecimals), except that a non-zero
-// value whose magnitude would round to zero at minDecimals expands its
+// value whose magnitude would round to zero at minDecimals expands its decimal
 // precision so a positive or negative value is never displayed as zero.
 func (a Amount) NonZeroString(minDecimals int) string {
 	if minDecimals < 0 {
@@ -210,20 +202,13 @@ func (a Amount) NonZeroString(minDecimals int) string {
 	if a.Sign() == 0 || a.Round(minDecimals).Sign() != 0 {
 		return a.String(minDecimals)
 	}
-	d, ok := a.firstNonZeroDecimals(minDecimals)
-	if !ok {
-		return a.Rat().RatString()
-	}
-	prec := d + 3
-	if prec > 60 {
-		prec = 60
-	}
-	return a.Trimmed(prec)
+	d := a.firstNonZeroDecimals(minDecimals)
+	return a.Trimmed(d + 3)
 }
 
 // firstNonZeroDecimals returns the smallest scale d > minDecimals at which
-// a.Round(d) is non-zero, up to 60 decimal places.
-func (a Amount) firstNonZeroDecimals(minDecimals int) (int, bool) {
+// a.Round(d) is non-zero, assuming a is non-zero and a.Round(minDecimals) == 0.
+func (a Amount) firstNonZeroDecimals(minDecimals int) int {
 	r := a.rat()
 	numDigits := len(new(big.Int).Abs(r.Num()).String())
 	denDigits := len(r.Denom().String())
@@ -231,19 +216,16 @@ func (a Amount) firstNonZeroDecimals(minDecimals int) (int, bool) {
 	if d < minDecimals+1 {
 		d = minDecimals + 1
 	}
-	const maxDecimals = 60
-	for ; d <= maxDecimals; d++ {
-		if a.Round(d).Sign() != 0 {
-			return d, true
-		}
+	for a.Round(d).Sign() == 0 {
+		d++
 	}
-	return 0, false
+	return d
 }
 
 // MarshalText implements encoding.TextMarshaler so Amount serialises as a
 // decimal string in JSON and YAML rather than as an empty object.
 func (a Amount) MarshalText() ([]byte, error) {
-	return []byte(a.NonZeroTrimmed(6)), nil
+	return []byte(a.Trimmed(6)), nil
 }
 
 // UnmarshalText implements encoding.TextUnmarshaler.

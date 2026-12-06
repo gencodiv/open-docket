@@ -1,6 +1,7 @@
 package calc
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -375,6 +376,21 @@ func TestSensitivitySolvableTiePreservesZeroShiftInYAMLAndJSON(t *testing.T) {
 	} {
 		if !strings.Contains(string(yb), want) {
 			t.Errorf("YAML solvable tie missing %q:\n%s", want, yb)
+		}
+	}
+	jb, err := json.Marshal(res.Sensitivity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`"solvable":true`,
+		`"break_even_multiplier":"1"`,
+		`"break_even_rate":"1.08"`,
+		`"shift_pct":"0"`,
+		`"direction":"none"`,
+	} {
+		if !strings.Contains(string(jb), want) {
+			t.Errorf("JSON solvable tie missing %q:\n%s", want, jb)
 		}
 	}
 }

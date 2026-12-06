@@ -625,7 +625,7 @@ func TestDemandTextFallsBackToExactFraction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := demandText(demand, 2)
+	got := demandText(demand)
 	if got != demand.Rat().RatString() {
 		t.Errorf("demandText = %q, want the exact fraction %q", got, demand.Rat().RatString())
 	}

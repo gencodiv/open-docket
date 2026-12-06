@@ -232,7 +232,7 @@ func runBOMToRFQ(args []string) error {
 
 	fmt.Fprintln(os.Stderr, "Component rollup (exact demand -> order quantity, rounded up):")
 	for _, c := range rollup {
-		fmt.Fprintf(os.Stderr, "  %-18s %14s %-4s -> %d\n", c.SKU, demandText(c.Demand, c.OrderQty), c.Unit, c.OrderQty)
+		fmt.Fprintf(os.Stderr, "  %-18s %14s %-4s -> %d\n", c.SKU, demandText(c.Demand), c.Unit, c.OrderQty)
 	}
 	return nil
 }
@@ -241,7 +241,7 @@ func runBOMToRFQ(args []string) error {
 // A terminating rational whose decimal expansion fits within 60 decimal places
 // prints as its exact trimmed decimal; a repeating rational (such as 1/3) or
 // one needing more than 60 decimals prints as its exact reduced fraction (p/q).
-func demandText(demand money.Amount, _ int64) string {
+func demandText(demand money.Amount) string {
 	r := demand.Rat()
 	if r.IsInt() {
 		return r.Num().String()

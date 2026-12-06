@@ -1,6 +1,7 @@
 package calc
 
 import (
+	"encoding/json"
 	"fmt"
 	"sort"
 
@@ -108,47 +109,96 @@ type BreakEven struct {
 	Direction string `json:"direction,omitempty" yaml:"direction,omitempty"`
 }
 
-// MarshalYAML preserves numeric fields (including a zero shift_pct on an exact
-// tie) whenever Solvable is true, and omits them when Solvable is false.
-// Without a custom marshaler, yaml.v3's omitempty honours money.Amount.IsZero()
-// even through a non-nil pointer and drops a valid shift_pct of "0".
-func (b BreakEven) MarshalYAML() (any, error) {
+// FormatBreakEvenShift formats a break-even percentage shift so a non-zero
+// shift never rounds to zero and a positive-rate crossing (shift > -100%)
+// never rounds to -100%. When trimmed is true, trailing zeros are trimmed
+// (JSON/YAML); otherwise at least minDecimals fractional digits are kept
+// (table/CSV).
+func FormatBreakEvenShift(shift money.Amount, minDecimals int, trimmed bool) string {
+	neg100 := money.New(-100)
+	if shift.Cmp(neg100) > 0 && shift.Round(minDecimals).Cmp(neg100) <= 0 {
+		// Find the smallest scale at which the rounded shift stays strictly
+		// above -100% by inspecting the positive gap (shift + 100).
+		gap := shift.Add(money.New(100))
+		r := gap.Rat()
+		d := len(r.Denom().String()) - len(r.Num().String()) - 1
+		if d < minDecimals+1 {
+			d = minDecimals + 1
+		}
+		for shift.Round(d).Cmp(neg100) <= 0 {
+			d++
+		}
+		return shift.Trimmed(d)
+	}
+	if trimmed {
+		return shift.NonZeroTrimmed(minDecimals)
+	}
+	return shift.NonZeroString(minDecimals)
+}
+
+func (b BreakEven) wire() any {
 	if !b.Solvable {
 		return struct {
-			Winner        string `yaml:"winner"`
-			RunnerUp      string `yaml:"runner_up"`
-			ShockCurrency string `yaml:"shock_currency"`
-			Solvable      bool   `yaml:"solvable"`
-			Reason        string `yaml:"reason,omitempty"`
+			Winner        string `json:"winner" yaml:"winner"`
+			RunnerUp      string `json:"runner_up" yaml:"runner_up"`
+			ShockCurrency string `json:"shock_currency" yaml:"shock_currency"`
+			Solvable      bool   `json:"solvable" yaml:"solvable"`
+			Reason        string `json:"reason,omitempty" yaml:"reason,omitempty"`
 		}{
 			Winner:        b.Winner,
 			RunnerUp:      b.RunnerUp,
 			ShockCurrency: b.ShockCurrency,
 			Solvable:      false,
 			Reason:        b.Reason,
-		}, nil
+		}
+	}
+	var mult, rate, shift string
+	if b.Multiplier != nil {
+		mult = b.Multiplier.NonZeroTrimmed(6)
+	}
+	if b.Rate != nil {
+		rate = b.Rate.NonZeroTrimmed(6)
+	}
+	if b.ShiftPct != nil {
+		shift = FormatBreakEvenShift(*b.ShiftPct, 6, true)
 	}
 	return struct {
-		Winner        string        `yaml:"winner"`
-		RunnerUp      string        `yaml:"runner_up"`
-		ShockCurrency string        `yaml:"shock_currency"`
-		Solvable      bool          `yaml:"solvable"`
-		Reason        string        `yaml:"reason,omitempty"`
-		Multiplier    *money.Amount `yaml:"break_even_multiplier"`
-		Rate          *money.Amount `yaml:"break_even_rate"`
-		ShiftPct      *money.Amount `yaml:"shift_pct"`
-		Direction     string        `yaml:"direction,omitempty"`
+		Winner        string `json:"winner" yaml:"winner"`
+		RunnerUp      string `json:"runner_up" yaml:"runner_up"`
+		ShockCurrency string `json:"shock_currency" yaml:"shock_currency"`
+		Solvable      bool   `json:"solvable" yaml:"solvable"`
+		Reason        string `json:"reason,omitempty" yaml:"reason,omitempty"`
+		Multiplier    string `json:"break_even_multiplier" yaml:"break_even_multiplier"`
+		Rate          string `json:"break_even_rate" yaml:"break_even_rate"`
+		ShiftPct      string `json:"shift_pct" yaml:"shift_pct"`
+		Direction     string `json:"direction,omitempty" yaml:"direction,omitempty"`
 	}{
 		Winner:        b.Winner,
 		RunnerUp:      b.RunnerUp,
 		ShockCurrency: b.ShockCurrency,
 		Solvable:      true,
 		Reason:        b.Reason,
-		Multiplier:    b.Multiplier,
-		Rate:          b.Rate,
-		ShiftPct:      b.ShiftPct,
+		Multiplier:    mult,
+		Rate:          rate,
+		ShiftPct:      shift,
 		Direction:     b.Direction,
-	}, nil
+	}
+}
+
+// MarshalJSON scopes non-zero break-even precision expansion to BreakEven so
+// ordinary monetary amounts keep their 6-decimal contract, while a tiny
+// positive crossing never serialises as "0" and an unsolvable entry omits all
+// numeric keys.
+func (b BreakEven) MarshalJSON() ([]byte, error) {
+	return json.Marshal(b.wire())
+}
+
+// MarshalYAML preserves numeric fields (including a zero shift_pct on an exact
+// tie) whenever Solvable is true, and omits them when Solvable is false.
+// Without a custom marshaler, yaml.v3's omitempty honours money.Amount.IsZero()
+// even through a non-nil pointer and drops a valid shift_pct of "0".
+func (b BreakEven) MarshalYAML() (any, error) {
+	return b.wire(), nil
 }
 
 // Break-even directions.

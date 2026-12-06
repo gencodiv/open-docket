@@ -310,7 +310,7 @@ func renderSensitivity(b *strings.Builder, res *calc.Result) {
 			}
 			continue
 		}
-		shift := be.ShiftPct.NonZeroString(4)
+		shift := calc.FormatBreakEvenShift(*be.ShiftPct, 4, false)
 		if be.ShiftPct.Sign() > 0 {
 			shift = "+" + shift
 		}
@@ -602,7 +602,7 @@ func breakEvenCSV(entries []calc.BreakEven) []string {
 	for _, be := range entries {
 		ccys = append(ccys, be.ShockCurrency)
 		rates = append(rates, be.Rate.NonZeroString(4))
-		shifts = append(shifts, be.ShiftPct.NonZeroString(4))
+		shifts = append(shifts, calc.FormatBreakEvenShift(*be.ShiftPct, 4, false))
 		dirs = append(dirs, be.Direction)
 	}
 	return []string{
