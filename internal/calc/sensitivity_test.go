@@ -342,6 +342,43 @@ func TestSensitivityUnsolvableBreakEvenOmitsNumbersInYAML(t *testing.T) {
 	}
 }
 
+// TestSensitivitySolvableTiePreservesZeroShiftInYAMLAndJSON verifies that a
+// solvable break-even at the current rate (shift_pct == 0, direction == "none")
+// keeps shift_pct in both YAML and JSON instead of dropping it via IsZero.
+func TestSensitivitySolvableTiePreservesZeroShiftInYAMLAndJSON(t *testing.T) {
+	rfq := &model.RFQ{ID: "R", BaseCurrency: "USD", Items: []model.RFQItem{{SKU: "X", Quantity: 1}}}
+	quotes := []model.Quote{
+		{Supplier: "Acme", Currency: "USD", Freight: "0", Items: []model.QuoteItem{{SKU: "X", UnitPrice: "1.08"}}},
+		{Supplier: "Boreal", Currency: "EUR", Freight: "0", Items: []model.QuoteItem{{SKU: "X", UnitPrice: "1.00"}}},
+	}
+	res, err := CompareWithOptions(rfq, quotes, rates.Builtin(),
+		PriceOptions{Sensitivity: sensOptions(t, "10", "20")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Sensitivity.BreakEven) != 1 || !res.Sensitivity.BreakEven[0].Solvable {
+		t.Fatalf("break-even = %+v, want one solvable tie", res.Sensitivity.BreakEven)
+	}
+	if got := res.Sensitivity.BreakEven[0].Direction; got != DirectionNone {
+		t.Fatalf("direction = %q, want %q", got, DirectionNone)
+	}
+	yb, err := yaml.Marshal(res.Sensitivity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"solvable: true",
+		"break_even_multiplier: \"1\"",
+		"break_even_rate: \"1.08\"",
+		"shift_pct: \"0\"",
+		"direction: none",
+	} {
+		if !strings.Contains(string(yb), want) {
+			t.Errorf("YAML solvable tie missing %q:\n%s", want, yb)
+		}
+	}
+}
+
 // TestSensitivityBreakEvenRateIsInBaseCurrency checks the rate unit when the
 // base is not USD: the reported crossing rate is the base-currency value of
 // one unit of the shock currency, never a USD figure mislabelled as USD.

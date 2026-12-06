@@ -589,6 +589,7 @@ func TestBOMToRFQAuditKeepsFractionVisible(t *testing.T) {
 		wantQty             string
 	}{
 		{"1.0000001", "1.0000001 kg", "-> 2"},
+		{"1.23456789", "1.23456789 kg", "-> 2"},
 		{"1.9999999", "1.9999999 kg", "-> 2"},
 		{"0.0000001", "0.0000001 kg", "-> 1"},
 		{"12", "12 kg", "-> 12"},
@@ -630,6 +631,45 @@ func TestDemandTextFallsBackToExactFraction(t *testing.T) {
 	}
 	if strings.Contains(got, ".") {
 		t.Errorf("fraction fallback must not be a decimal: %q", got)
+	}
+}
+
+// TestBOMToRFQAuditPrintsExactRepeatingFraction checks that a non-terminating
+// rational demand (here 0.1 kg / (1.2 m x 0.25 kg/m^2) = 1/3 m) prints as the
+// exact reduced fraction "1/3" rather than a rounded "0.333333".
+func TestBOMToRFQAuditPrintsExactRepeatingFraction(t *testing.T) {
+	dir := t.TempDir()
+	bomPath := filepath.Join(dir, "bom.yaml")
+	writeFile(t, bomPath, `id: B
+base_currency: USD
+garments:
+  - sku: G
+    quantity: 1
+    components:
+      - sku: FAB
+        unit: m
+        wastage_pct: "0"
+        fabric:
+          gsm: "250"
+          width_mm: "1200"
+          consumption_kg: "0.1"
+`)
+	var stderr string
+	_, err := captureStdout(t, func() error {
+		var runErr error
+		stderr, runErr = captureStderr(t, func() error {
+			return run([]string{"bom-to-rfq", "--bom", bomPath, "--out", filepath.Join(dir, "rfq.yaml")})
+		})
+		return runErr
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stderr, " 1/3 m") || !strings.Contains(stderr, "-> 1") {
+		t.Errorf("audit = %q, want exact 1/3 m -> 1", stderr)
+	}
+	if strings.Contains(stderr, "0.333333") {
+		t.Errorf("audit must not round 1/3 to 0.333333:\n%s", stderr)
 	}
 }
 

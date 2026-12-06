@@ -310,13 +310,13 @@ func renderSensitivity(b *strings.Builder, res *calc.Result) {
 			}
 			continue
 		}
-		shift := be.ShiftPct.String(4)
+		shift := be.ShiftPct.NonZeroString(4)
 		if be.ShiftPct.Sign() > 0 {
 			shift = "+" + shift
 		}
 		fmt.Fprintf(b, "    %s ties %s at 1 %s = %s %s (rate ×%s, shift %s%%, %s)\n",
-			be.RunnerUp, be.Winner, be.ShockCurrency, be.Rate.String(4), res.BaseCurrency,
-			be.Multiplier.Trimmed(6), shift, be.Direction)
+			be.RunnerUp, be.Winner, be.ShockCurrency, be.Rate.NonZeroString(4), res.BaseCurrency,
+			be.Multiplier.NonZeroTrimmed(6), shift, be.Direction)
 	}
 }
 
@@ -601,8 +601,8 @@ func breakEvenCSV(entries []calc.BreakEven) []string {
 	var ccys, rates, shifts, dirs []string
 	for _, be := range entries {
 		ccys = append(ccys, be.ShockCurrency)
-		rates = append(rates, be.Rate.String(4))
-		shifts = append(shifts, be.ShiftPct.String(4))
+		rates = append(rates, be.Rate.NonZeroString(4))
+		shifts = append(shifts, be.ShiftPct.NonZeroString(4))
 		dirs = append(dirs, be.Direction)
 	}
 	return []string{

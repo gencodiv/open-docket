@@ -372,7 +372,7 @@ walks, so removing the seed fails the test rather than passing it vacuously.
 | Carry fractional quantities into the RFQ | Rejected. The RFQ `quantity` field is a strict positive integer, shared with every existing consumer; widening it to decimals would change a public format for one feature. |
 | Round to nearest | Rejected. Half the time it under-orders the demand the BOM just computed, which is the one error a procurement rollup must never make. |
 | Round down (floor) | Rejected. Systematically under-orders every fractional demand. |
-| Round up (ceiling), report the exact demand alongside | **Selected.** The buyer never under-orders; the stderr audit shows `622.08 kg -> 623`, so the ceiling is visible and auditable rather than hidden. The audit grows its decimal precision when needed, so a demand of `1.0000001 kg` never rounds to `1` beside an order of `2`. |
+| Round up (ceiling), report the exact demand alongside | **Selected.** The buyer never under-orders; the stderr audit shows `622.08 kg -> 623`, so the ceiling is visible and auditable rather than hidden. Terminating decimals print in full (up to 60 decimal places), and repeating rationals (such as `1/3`) or deeper fractions print as exact reduced fractions (`p/q`), never rounded. |
 
 ### BOM rollup: where wastage applies
 

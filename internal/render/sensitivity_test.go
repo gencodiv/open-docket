@@ -374,3 +374,61 @@ func TestNoSensitivityKeepsOriginalOutput(t *testing.T) {
 		t.Error("JSON without a sensitivity report must not carry the field")
 	}
 }
+
+// TestSensitivityTinyPositiveBreakEvenNeverPrintsZero checks that a solvable
+// crossing below 1e-6 (here USD 0.10 vs EUR 1,000,000, tying at 0.0000001
+// USD/EUR) is never rounded down to zero in JSON, table or CSV output.
+func TestSensitivityTinyPositiveBreakEvenNeverPrintsZero(t *testing.T) {
+	rfq := &model.RFQ{ID: "R", BaseCurrency: "USD", Items: []model.RFQItem{{SKU: "X", Quantity: 1}}}
+	quotes := []model.Quote{
+		{Supplier: "Acme", Currency: "USD", Freight: "0", Items: []model.QuoteItem{{SKU: "X", UnitPrice: "0.10"}}},
+		{Supplier: "Boreal", Currency: "EUR", Freight: "0", Items: []model.QuoteItem{{SKU: "X", UnitPrice: "1000000"}}},
+	}
+	fx, _ := money.Parse("10")
+	fr, _ := money.Parse("20")
+	res, err := calc.CompareWithOptions(rfq, quotes, rates.Builtin(),
+		calc.PriceOptions{Sensitivity: &calc.SensitivityOptions{FXShockPct: fx, FreightShockPct: fr}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	jb, err := JSON(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parsed struct {
+		Sensitivity struct {
+			BreakEven []struct {
+				Solvable   bool   `json:"solvable"`
+				Rate       string `json:"break_even_rate"`
+				Multiplier string `json:"break_even_multiplier"`
+			} `json:"break_even"`
+		} `json:"sensitivity"`
+	}
+	if err := json.Unmarshal(jb, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if len(parsed.Sensitivity.BreakEven) != 1 || !parsed.Sensitivity.BreakEven[0].Solvable {
+		t.Fatalf("JSON break-even = %+v", parsed.Sensitivity.BreakEven)
+	}
+	be := parsed.Sensitivity.BreakEven[0]
+	if be.Rate != "0.0000001" {
+		t.Errorf("JSON break_even_rate = %q, want 0.0000001", be.Rate)
+	}
+	if be.Multiplier == "0" || !strings.HasPrefix(be.Multiplier, "0.00000009259") {
+		t.Errorf("JSON break_even_multiplier = %q, want positive ~0.000000092593", be.Multiplier)
+	}
+
+	table := Table(res, false)
+	if !strings.Contains(table, "1 EUR = 0.0000001 USD") {
+		t.Errorf("table must display positive break-even rate 0.0000001:\n%s", table)
+	}
+	if strings.Contains(table, "rate ×0,") {
+		t.Errorf("table must not round positive multiplier to 0:\n%s", table)
+	}
+
+	_, rows := sensCSV(t, res)
+	if got := rows["Boreal"][24]; got != "0.0000001" {
+		t.Errorf("CSV break_even_rate = %q, want 0.0000001", got)
+	}
+}

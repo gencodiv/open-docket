@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"flag"
 	"fmt"
+	"math/big"
 	"os"
 	"path/filepath"
 	"strings"
@@ -236,25 +237,63 @@ func runBOMToRFQ(args []string) error {
 	return nil
 }
 
-// demandText formats the exact demand for the rollup audit. Six decimals are
-// enough for most demands, but when the ceiling fired they can round the
-// fraction away — 1.0000001 would print as "1" beside an order of 2, hiding
-// why the ceiling fired. The precision then grows until the printed value
-// shows a fractional part strictly below the order quantity; a demand that
-// still resists after 60 decimals prints as its exact fraction instead.
-func demandText(demand money.Amount, orderQty int64) string {
-	s := demand.Trimmed(6)
-	ceil := money.New(orderQty)
-	if demand.Cmp(ceil) == 0 {
-		return s
+// demandText formats the exact demand for the rollup audit without rounding.
+// A terminating rational whose decimal expansion fits within 60 decimal places
+// prints as its exact trimmed decimal; a repeating rational (such as 1/3) or
+// one needing more than 60 decimals prints as its exact reduced fraction (p/q).
+func demandText(demand money.Amount, _ int64) string {
+	r := demand.Rat()
+	if r.IsInt() {
+		return r.Num().String()
 	}
-	for d := 6; d <= 60; d++ {
-		s = demand.Trimmed(d)
-		if v, err := money.Parse(s); err == nil && strings.Contains(s, ".") && v.Cmp(ceil) < 0 {
-			return s
+	if d, ok := exactDecimalPlaces(r.Denom(), 60); ok {
+		return demand.Trimmed(d)
+	}
+	return r.RatString()
+}
+
+// exactDecimalPlaces returns the exact number of fractional decimal places
+// needed to write p/denom (in lowest terms) without rounding, or (0, false)
+// when denom has a prime factor other than 2 or 5 (non-terminating decimal)
+// or needs more than maxDecimals places.
+func exactDecimalPlaces(denom *big.Int, maxDecimals int) (int, bool) {
+	q := new(big.Int).Set(denom)
+	two := big.NewInt(2)
+	five := big.NewInt(5)
+	zero := new(big.Int)
+	rem := new(big.Int)
+
+	c2 := 0
+	for {
+		q2, r := new(big.Int).QuoRem(q, two, rem)
+		if r.Cmp(zero) != 0 {
+			break
+		}
+		q = q2
+		c2++
+		if c2 > maxDecimals {
+			return 0, false
 		}
 	}
-	return demand.Rat().RatString()
+	c5 := 0
+	for {
+		q5, r := new(big.Int).QuoRem(q, five, rem)
+		if r.Cmp(zero) != 0 {
+			break
+		}
+		q = q5
+		c5++
+		if c5 > maxDecimals {
+			return 0, false
+		}
+	}
+	if q.Cmp(big.NewInt(1)) != 0 {
+		return 0, false
+	}
+	if c2 > c5 {
+		return c2, true
+	}
+	return c5, true
 }
 
 // exampleFile is one synthetic file written by the `example` command.

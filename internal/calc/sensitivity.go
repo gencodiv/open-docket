@@ -108,6 +108,49 @@ type BreakEven struct {
 	Direction string `json:"direction,omitempty" yaml:"direction,omitempty"`
 }
 
+// MarshalYAML preserves numeric fields (including a zero shift_pct on an exact
+// tie) whenever Solvable is true, and omits them when Solvable is false.
+// Without a custom marshaler, yaml.v3's omitempty honours money.Amount.IsZero()
+// even through a non-nil pointer and drops a valid shift_pct of "0".
+func (b BreakEven) MarshalYAML() (any, error) {
+	if !b.Solvable {
+		return struct {
+			Winner        string `yaml:"winner"`
+			RunnerUp      string `yaml:"runner_up"`
+			ShockCurrency string `yaml:"shock_currency"`
+			Solvable      bool   `yaml:"solvable"`
+			Reason        string `yaml:"reason,omitempty"`
+		}{
+			Winner:        b.Winner,
+			RunnerUp:      b.RunnerUp,
+			ShockCurrency: b.ShockCurrency,
+			Solvable:      false,
+			Reason:        b.Reason,
+		}, nil
+	}
+	return struct {
+		Winner        string        `yaml:"winner"`
+		RunnerUp      string        `yaml:"runner_up"`
+		ShockCurrency string        `yaml:"shock_currency"`
+		Solvable      bool          `yaml:"solvable"`
+		Reason        string        `yaml:"reason,omitempty"`
+		Multiplier    *money.Amount `yaml:"break_even_multiplier"`
+		Rate          *money.Amount `yaml:"break_even_rate"`
+		ShiftPct      *money.Amount `yaml:"shift_pct"`
+		Direction     string        `yaml:"direction,omitempty"`
+	}{
+		Winner:        b.Winner,
+		RunnerUp:      b.RunnerUp,
+		ShockCurrency: b.ShockCurrency,
+		Solvable:      true,
+		Reason:        b.Reason,
+		Multiplier:    b.Multiplier,
+		Rate:          b.Rate,
+		ShiftPct:      b.ShiftPct,
+		Direction:     b.Direction,
+	}, nil
+}
+
 // Break-even directions.
 const (
 	DirectionStrengthen = "strengthen"

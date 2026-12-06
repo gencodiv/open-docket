@@ -345,9 +345,9 @@ The rollup sums `garment quantity × consumption × (1 + wastage/100)` over all
 garments in exact rational arithmetic, then rounds **up** to a whole order
 quantity — the RFQ format counts integer units, and a buyer must never
 under-order a fractional demand. The exact demand is printed to stderr next to
-the rounded quantity, so the ceiling is auditable. When the ceiling fires, the
-audit prints enough decimals to keep the fraction visible: a demand of
-`1.0000001 kg` never rounds to `1` beside an order of `2`.
+the rounded quantity, so the ceiling is auditable: terminating decimals print
+in full (up to 60 decimal places), and repeating rationals (such as `1/3`) or
+deeper fractions print as exact reduced fractions (`p/q`), never rounded.
 
 ```text
 Component rollup (exact demand -> order quantity, rounded up):
@@ -479,8 +479,8 @@ k = 1 - (L_runner - L_winner) / (E_runner - E_winner)
 ```
 
 computed in `big.Rat`, never searched for. Only that one currency moves; every
-other rate is held. The report gives the multiplier, the break-even rate (USD
-per unit of the shock currency, since the table is USD-anchored), the percentage
+other rate is held. The report gives the multiplier, the break-even rate (in
+the comparison's base currency per unit of the shock currency), the percentage
 shift from the current rate, and its direction. When no positive rate can flip
 the pair — equal exposures, or a crossing at a non-positive rate — the entry
 says why instead of inventing a number.
