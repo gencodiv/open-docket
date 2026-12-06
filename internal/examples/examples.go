@@ -22,3 +22,13 @@ var TiersRFQ []byte
 
 //go:embed quotes-tiers.yaml
 var TiersQuotes []byte
+
+// BOM and BOMQuotes are the third worked example: a garment bill of materials
+// rolled up to a component RFQ, then compared with a split award and an FX and
+// freight sensitivity sweep.
+//
+//go:embed bom.yaml
+var BOM []byte
+
+//go:embed quotes-bom.yaml
+var BOMQuotes []byte

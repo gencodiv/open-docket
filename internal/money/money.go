@@ -178,6 +178,50 @@ func (a Amount) Trimmed(decimals int) string {
 	return s
 }
 
+// NonZeroTrimmed formats a like Trimmed(minDecimals), except that a non-zero
+// value whose magnitude would round to zero at minDecimals expands its decimal
+// precision so the formatted decimal string is never zero.
+func (a Amount) NonZeroTrimmed(minDecimals int) string {
+	if minDecimals < 0 {
+		minDecimals = 0
+	}
+	if a.Sign() == 0 || a.Round(minDecimals).Sign() != 0 {
+		return a.Trimmed(minDecimals)
+	}
+	d := a.firstNonZeroDecimals(minDecimals)
+	return a.Trimmed(d + 5)
+}
+
+// NonZeroString formats a like String(minDecimals), except that a non-zero
+// value whose magnitude would round to zero at minDecimals expands its decimal
+// precision so a positive or negative value is never displayed as zero.
+func (a Amount) NonZeroString(minDecimals int) string {
+	if minDecimals < 0 {
+		minDecimals = 0
+	}
+	if a.Sign() == 0 || a.Round(minDecimals).Sign() != 0 {
+		return a.String(minDecimals)
+	}
+	d := a.firstNonZeroDecimals(minDecimals)
+	return a.Trimmed(d + 3)
+}
+
+// firstNonZeroDecimals returns the smallest scale d > minDecimals at which
+// a.Round(d) is non-zero, assuming a is non-zero and a.Round(minDecimals) == 0.
+func (a Amount) firstNonZeroDecimals(minDecimals int) int {
+	r := a.rat()
+	numDigits := len(new(big.Int).Abs(r.Num()).String())
+	denDigits := len(r.Denom().String())
+	d := denDigits - numDigits - 1
+	if d < minDecimals+1 {
+		d = minDecimals + 1
+	}
+	for a.Round(d).Sign() == 0 {
+		d++
+	}
+	return d
+}
+
 // MarshalText implements encoding.TextMarshaler so Amount serialises as a
 // decimal string in JSON and YAML rather than as an empty object.
 func (a Amount) MarshalText() ([]byte, error) {

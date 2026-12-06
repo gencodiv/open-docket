@@ -389,12 +389,18 @@ func validateItemPricing(path, supplier string, it *QuoteItem) error {
 // error, because a negative rate is a plausible typo rather than a malformed
 // number.
 func validatePct(path, supplier, sku, field, s string) error {
-	if strings.TrimSpace(s) == "" {
-		return nil
-	}
 	prefix := fmt.Sprintf("%s: quote %q", path, supplier)
 	if sku != "" {
 		prefix += fmt.Sprintf(" sku %q", sku)
+	}
+	return validatePctValue(prefix, field, s)
+}
+
+// validatePctValue checks an optional percentage against [0, 100] under an
+// already-built error prefix, so loaders other than quotes can reuse it.
+func validatePctValue(prefix, field, s string) error {
+	if strings.TrimSpace(s) == "" {
+		return nil
 	}
 	if strings.HasPrefix(strings.TrimSpace(s), "-") {
 		return fmt.Errorf("%s: %s must be between 0 and 100, got %q", prefix, field, s)

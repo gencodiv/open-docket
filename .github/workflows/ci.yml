@@ -45,3 +45,19 @@ jobs:
             --rates internal/examples/rates.yaml | tee /tmp/open-docket.out
           grep -q "Best compliant quote: VoltWorks GmbH" /tmp/open-docket.out
           echo "smoke test passed"
+
+      - name: Smoke test (BOM rollup, split and sensitivity)
+        run: |
+          ./open-docket bom-to-rfq \
+            --bom internal/examples/bom.yaml \
+            --out /tmp/bom-rfq.yaml
+          grep -q "quantity: 623" /tmp/bom-rfq.yaml
+          ./open-docket compare \
+            --rfq /tmp/bom-rfq.yaml \
+            --quotes internal/examples/quotes-bom.yaml \
+            --rates internal/examples/rates.yaml \
+            --split --sensitivity | tee /tmp/open-docket-bom.out
+          grep -q "Best compliant quote: USATrim (3780.00 USD landed cost)" /tmp/open-docket-bom.out
+          grep -q "Optimal split award:    3748.14 USD" /tmp/open-docket-bom.out
+          grep -q "EuroFabric ties USATrim at 1 EUR = 1.0500 USD" /tmp/open-docket-bom.out
+          echo "bom smoke test passed"

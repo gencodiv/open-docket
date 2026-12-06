@@ -625,6 +625,171 @@ func TestSplitSolvesBeyondSixtyTwoSuppliers(t *testing.T) {
 	assertOrdersSumToSplitCost(t, s)
 }
 
+// naiveSeedQuotes builds a 13-supplier fixture where seeding the local search
+// with the realized naive set is load-bearing: the other two starts both get
+// stuck above the naive split, so only the naive seed finds the award.
+//
+//	S00      freight 100  A 1.00   B 100.00  -> single 1110
+//	S01      freight 100  A 100.00 B 1.00    -> single 1110
+//	T03..T13 freight  60  A 10.50  B 10.50   -> single  270 (11 suppliers)
+//
+// Realized naive: A from S00 (10), B from S01 (10), two orders opened:
+//
+//	naive = 100 + 100 + 10 + 10 = 220
+//
+// Pruning from `all` (cost 880) closes S00 first — its 100 freight saving
+// beats the 95 item premium of moving A to a T supplier (875) — then S01
+// (870), then consolidates onto one T supplier: 60 + 105 + 105 = 270. There it
+// is stuck: re-opening S00 or S01 costs 275, and swapping the last T for a
+// specialist costs 1110. The cheapest-singleton start ({T03}, 270) is stuck at
+// the same place. Only the naiveUsed start {S00, S01} holds 220, and no single
+// close, open or swap lowers it.
+func naiveSeedQuotes() []model.Quote {
+	quotes := []model.Quote{
+		{Supplier: "S00", Currency: "USD", Freight: "100", Items: []model.QuoteItem{
+			{SKU: "A", UnitPrice: "1.00"}, {SKU: "B", UnitPrice: "100.00"}}},
+		{Supplier: "S01", Currency: "USD", Freight: "100", Items: []model.QuoteItem{
+			{SKU: "A", UnitPrice: "100.00"}, {SKU: "B", UnitPrice: "1.00"}}},
+	}
+	for i := 3; i <= 13; i++ {
+		quotes = append(quotes, model.Quote{
+			Supplier: fmt.Sprintf("T%02d", i),
+			Currency: "USD",
+			Freight:  "60",
+			Items: []model.QuoteItem{
+				{SKU: "A", UnitPrice: "10.50"}, {SKU: "B", UnitPrice: "10.50"}},
+		})
+	}
+	return quotes
+}
+
+// TestHeuristicNaiveSeedIsLoadBearing is the non-vacuous version of the naive
+// seed guarantee: it asserts not only that the award matches the realized
+// naive split, but that the walk from `all` genuinely gets stuck above it, so
+// the test fails if the naiveUsed seed is ever removed.
+func TestHeuristicNaiveSeedIsLoadBearing(t *testing.T) {
+	quotes := naiveSeedQuotes()
+	if len(quotes) <= ExactSplitSupplierLimit {
+		t.Fatalf("fixture must exceed the exact limit of %d suppliers", ExactSplitSupplierLimit)
+	}
+	rfq := splitRFQ()
+	res, err := CompareWithSplit(rfq, quotes, rates.Builtin())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := res.Split
+	if !s.Feasible || s.Method != MethodHeuristic {
+		t.Fatalf("solver = %q method = %q feasible = %v, want a feasible heuristic",
+			s.Solver, s.Method, s.Feasible)
+	}
+	for _, c := range []struct{ name, got, want string }{
+		{"naive split cost", s.NaiveSplitCost.String(2), "220.00"},
+		{"split cost", s.SplitCost.String(2), "220.00"},
+		{"best single cost", s.SingleBestCost.String(2), "270.00"},
+		{"savings", s.Savings.String(2), "50.00"},
+		{"recommendation", s.Recommended, RecommendSplit},
+	} {
+		if c.got != c.want {
+			t.Errorf("%s = %s, want %s", c.name, c.got, c.want)
+		}
+	}
+	assertOrdersSumToSplitCost(t, s)
+
+	// Non-vacuity: re-run the internal walks and show the `all` start really
+	// does get stuck above the naive split the award reports.
+	_, computed, err := compare(rfq, quotes, rates.Builtin(), PriceOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := make([]string, len(computed))
+	for i := range computed {
+		names[i] = computed[i].result.Supplier
+	}
+	items := len(rfq.Items)
+
+	fromAll := localSearch(computed, items, names, fullSet(len(computed)))
+	_, costAll, ok := priceSet(computed, fromAll, items, names)
+	if !ok {
+		t.Fatal("walk from all became infeasible")
+	}
+	if got := costAll.String(2); got != "270.00" {
+		t.Errorf("walk from all = %s, want 270.00 (the stuck consolidation)", got)
+	}
+
+	naiveAssign, _, ok := priceSet(computed, fullSet(len(computed)), items, names)
+	if !ok {
+		t.Fatal("naive assignment infeasible")
+	}
+	fromNaive := localSearch(computed, items, names, usedSet(naiveAssign, len(computed)))
+	_, costNaive, ok := priceSet(computed, fromNaive, items, names)
+	if !ok {
+		t.Fatal("walk from naiveUsed became infeasible")
+	}
+	if got := costNaive.String(2); got != "220.00" {
+		t.Errorf("walk from naiveUsed = %s, want 220.00", got)
+	}
+	if costAll.Cmp(costNaive) <= 0 {
+		t.Fatalf("fixture is vacuous: walk from all (%s) must get stuck above the naive seed (%s)",
+			costAll.String(2), costNaive.String(2))
+	}
+	if s.SplitCost.Cmp(costNaive) != 0 {
+		t.Errorf("award %s does not come from the naive seed's %s",
+			s.SplitCost.String(2), costNaive.String(2))
+	}
+}
+
+// TestInfeasibleSplitAboveLimitReportsHeuristicSolver verifies the solver name
+// on the infeasible path: above the exact limit the award must say
+// local-search, never exact-subset, even though no subset was ever priced to
+// completion. An infeasible award is never provably optimal either.
+func TestInfeasibleSplitAboveLimitReportsHeuristicSolver(t *testing.T) {
+	rfq := &model.RFQ{
+		ID:           "R",
+		BaseCurrency: "USD",
+		Items: []model.RFQItem{
+			{SKU: "A", Quantity: 10},
+			{SKU: "B", Quantity: 10},
+			{SKU: "C", Quantity: 10}, // nobody prices C
+		},
+	}
+	quotes := make([]model.Quote, 0, ExactSplitSupplierLimit+1)
+	for i := 0; i <= ExactSplitSupplierLimit; i++ {
+		quotes = append(quotes, model.Quote{
+			Supplier: fmt.Sprintf("S%02d", i),
+			Currency: "USD",
+			Freight:  "10",
+			Items: []model.QuoteItem{
+				{SKU: "A", UnitPrice: "1.00"}, {SKU: "B", UnitPrice: "1.00"}},
+		})
+	}
+	res, err := CompareWithSplit(rfq, quotes, rates.Builtin())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := res.Split
+	if s.Feasible {
+		t.Fatal("split should be infeasible: no supplier prices C")
+	}
+	if s.Solver != SolverHeuristic {
+		t.Errorf("solver = %q, want %q above the exact limit", s.Solver, SolverHeuristic)
+	}
+	if s.Method != MethodInfeasible {
+		t.Errorf("method = %q, want %q", s.Method, MethodInfeasible)
+	}
+	if s.Exact {
+		t.Error("an infeasible award must never claim to be provably optimal")
+	}
+	if !hasFlagStr(s.Flags, FlagSplitInfeasible) {
+		t.Errorf("flags = %v, want %s", s.Flags, FlagSplitInfeasible)
+	}
+	if len(s.Orders) != 0 {
+		t.Errorf("orders = %+v, want none", s.Orders)
+	}
+	if s.Recommended != "" {
+		t.Errorf("recommendation = %q, want empty", s.Recommended)
+	}
+}
+
 func TestHeuristicNeverLosesToRealizedNaiveSplit(t *testing.T) {
 	// 13 suppliers: S00 covers A cheaply (0.50, freight 0), S01 covers B cheaply
 	// (0.50, freight 0) -> realized naive split is 10.00 (5.00 + 5.00).

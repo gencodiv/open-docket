@@ -5,8 +5,8 @@
 // and the split award only when the result actually uses them, so a result
 // built from quotes with no tiers, duty, insurance or clearance renders
 // exactly as it did before those features existed. CSV keeps one stable header
-// and appends the breakdown columns after the original ones; the tier and
-// split columns are appended only when present.
+// and appends the breakdown columns after the original ones; the tier, split
+// and sensitivity columns are appended only when present.
 package render
 
 import (
@@ -55,6 +55,9 @@ func Table(res *calc.Result, verbose bool) string {
 
 	if res.Split != nil {
 		renderSplit(&b, res)
+	}
+	if res.Sensitivity != nil {
+		renderSensitivity(&b, res)
 	}
 	return b.String()
 }
@@ -248,6 +251,75 @@ func renderSplit(b *strings.Builder, res *calc.Result) {
 	}
 }
 
+// renderSensitivity writes the FX and freight sensitivity section: the
+// landed-cost envelope per compliant quote, the nine-scenario grid with its
+// winners, and the analytical break-even rates. A break-even entry names the
+// rate (in the base currency) at which the runner-up ties the winner when only
+// that one currency moves; an unsolvable entry says why no rate can flip the
+// pair.
+func renderSensitivity(b *strings.Builder, res *calc.Result) {
+	s := res.Sensitivity
+	fmt.Fprintf(b, "\nFX & freight sensitivity (FX ±%s%%, freight ±%s%%):\n",
+		s.FXShockPct.Trimmed(4), s.FreightShockPct.Trimmed(4))
+	if len(s.Scenarios) == 0 {
+		fmt.Fprintf(b, "  No compliant quote to sweep.\n")
+		return
+	}
+
+	fmt.Fprintf(b, "  Landed-cost envelope (%s):\n", res.BaseCurrency)
+	env := [][]string{{"Supplier", "Ccy", "Baseline", "FX low", "FX high", "Freight low", "Freight high", "Min", "Max"}}
+	for _, e := range s.Envelopes {
+		env = append(env, []string{
+			e.Supplier, e.Currency,
+			e.Baseline.String(moneyDecimals),
+			e.FXLow.String(moneyDecimals), e.FXHigh.String(moneyDecimals),
+			e.FreightLow.String(moneyDecimals), e.FreightHigh.String(moneyDecimals),
+			e.Min.String(moneyDecimals), e.Max.String(moneyDecimals),
+		})
+	}
+	writeTableIndented(b, env, "  ", "  ")
+
+	fmt.Fprintf(b, "\n  Scenarios (winner and margin in %s):\n", res.BaseCurrency)
+	scen := [][]string{{"Scenario", "Winner", "Cost", "Margin", "Changed"}}
+	for _, sc := range s.Scenarios {
+		changed := "no"
+		if sc.Changed {
+			changed = "yes"
+		}
+		scen = append(scen, []string{
+			sc.Label, sc.Winner,
+			sc.WinnerCost.String(moneyDecimals), sc.Margin.String(moneyDecimals), changed,
+		})
+	}
+	writeTableIndented(b, scen, "  ", "  ")
+
+	if len(s.BreakEven) == 0 {
+		return
+	}
+	fmt.Fprintf(b, "\n  Break-even (one currency moves, every other rate held):\n")
+	for _, be := range s.BreakEven {
+		if !be.Solvable {
+			if be.ShockCurrency == "" {
+				// Both quotes are purely in the base currency: there is no
+				// shock currency to name, so the line carries no "on" clause.
+				fmt.Fprintf(b, "    %s vs %s: no flip — %s\n",
+					be.RunnerUp, be.Winner, be.Reason)
+			} else {
+				fmt.Fprintf(b, "    %s vs %s on %s: no flip — %s\n",
+					be.RunnerUp, be.Winner, be.ShockCurrency, be.Reason)
+			}
+			continue
+		}
+		shift := calc.FormatBreakEvenShift(*be.ShiftPct, 4, false)
+		if be.ShiftPct.Sign() > 0 {
+			shift = "+" + shift
+		}
+		fmt.Fprintf(b, "    %s ties %s at 1 %s = %s %s (rate ×%s, shift %s%%, %s)\n",
+			be.RunnerUp, be.Winner, be.ShockCurrency, be.Rate.NonZeroString(4), res.BaseCurrency,
+			be.Multiplier.NonZeroTrimmed(6), shift, be.Direction)
+	}
+}
+
 func writeTable(b *strings.Builder, rows [][]string, sep string) {
 	writeTableIndented(b, rows, sep, "")
 }
@@ -386,15 +458,16 @@ func JSON(res *calc.Result) ([]byte, error) {
 
 // CSV renders one row per quote (landed cost summary).
 //
-// The landed-cost breakdown columns are always present. The volume-tier and
-// split-award columns are appended only when the result uses them, so a
-// quotes file without those features keeps its original header.
+// The landed-cost breakdown columns are always present. The volume-tier,
+// split-award and sensitivity columns are appended only when the result uses
+// them, so a quotes file without those features keeps its original header.
 func CSV(res *calc.Result) ([]byte, error) {
 	var buf strings.Builder
 	w := csv.NewWriter(&buf)
 
 	tiers := hasTiers(res)
 	split := res.Split != nil
+	sens := res.Sensitivity != nil
 
 	header := []string{
 		"rank", "supplier", "currency", "incoterm",
@@ -410,6 +483,15 @@ func CSV(res *calc.Result) ([]byte, error) {
 			"split_order_items", "split_order_cost",
 			"split_feasible", "split_method")
 	}
+	if sens {
+		header = append(header,
+			"sens_fx_shock_pct", "sens_freight_shock_pct",
+			"fx_low_landed_cost", "fx_high_landed_cost",
+			"freight_low_landed_cost", "freight_high_landed_cost",
+			"sens_min_landed_cost", "sens_max_landed_cost",
+			"sens_winner_changed_scenarios",
+			"break_even_currency", "break_even_rate", "break_even_shift_pct", "break_even_direction")
+	}
 	if err := w.Write(header); err != nil {
 		return nil, err
 	}
@@ -418,6 +500,25 @@ func CSV(res *calc.Result) ([]byte, error) {
 	if split {
 		for _, o := range res.Split.Orders {
 			orderBySupplier[o.Supplier] = o
+		}
+	}
+
+	envelopeBySupplier := map[string]calc.QuoteEnvelope{}
+	breakEvenByRunner := map[string][]calc.BreakEven{}
+	changedScenarios := 0
+	if sens {
+		for _, e := range res.Sensitivity.Envelopes {
+			envelopeBySupplier[e.Supplier] = e
+		}
+		for _, be := range res.Sensitivity.BreakEven {
+			if be.Solvable {
+				breakEvenByRunner[be.RunnerUp] = append(breakEvenByRunner[be.RunnerUp], be)
+			}
+		}
+		for _, sc := range res.Sensitivity.Scenarios {
+			if sc.Changed {
+				changedScenarios++
+			}
 		}
 	}
 
@@ -464,12 +565,52 @@ func CSV(res *calc.Result) ([]byte, error) {
 			}
 			row = append(row, strconv.FormatBool(s.Feasible), s.Method)
 		}
+		if sens {
+			s := res.Sensitivity
+			row = append(row, s.FXShockPct.Trimmed(4), s.FreightShockPct.Trimmed(4))
+			// A non-compliant quote has no envelope: its cells stay empty
+			// rather than reporting a sweep it never took part in.
+			if e, ok := envelopeBySupplier[q.Supplier]; ok {
+				row = append(row,
+					e.FXLow.String(moneyDecimals), e.FXHigh.String(moneyDecimals),
+					e.FreightLow.String(moneyDecimals), e.FreightHigh.String(moneyDecimals),
+					e.Min.String(moneyDecimals), e.Max.String(moneyDecimals))
+			} else {
+				row = append(row, "", "", "", "", "", "")
+			}
+			row = append(row, strconv.Itoa(changedScenarios))
+			row = append(row, breakEvenCSV(breakEvenByRunner[q.Supplier])...)
+		}
 		if err := w.Write(row); err != nil {
 			return nil, err
 		}
 	}
 	w.Flush()
 	return []byte(buf.String()), w.Error()
+}
+
+// breakEvenCSV renders one quote's solvable break-even entries as four cells:
+// the shock currencies, the break-even rates (in the base currency), the
+// percentage shifts and the directions, each list joined with ";" in the same
+// order. Unsolvable entries are omitted here — their explanation lives in the
+// table and JSON — so an absent flip is never mistaken for a rate of 0.00.
+//
+// Every cell passes through csvSafe: currency codes are free-form input, and
+// a negative shift opens with "-", which the injection guard neutralises.
+func breakEvenCSV(entries []calc.BreakEven) []string {
+	var ccys, rates, shifts, dirs []string
+	for _, be := range entries {
+		ccys = append(ccys, be.ShockCurrency)
+		rates = append(rates, be.Rate.NonZeroString(4))
+		shifts = append(shifts, calc.FormatBreakEvenShift(*be.ShiftPct, 4, false))
+		dirs = append(dirs, be.Direction)
+	}
+	return []string{
+		csvSafe(strings.Join(ccys, ";")),
+		csvSafe(strings.Join(rates, ";")),
+		csvSafe(strings.Join(shifts, ";")),
+		csvSafe(strings.Join(dirs, ";")),
+	}
 }
 
 // tierSummary lists the volume tier applied to each tiered line, as

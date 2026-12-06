@@ -145,6 +145,20 @@ type Result struct {
 	Winner       string        `json:"winner,omitempty" yaml:"winner,omitempty"`
 	// Split is present only when a split award was requested.
 	Split *SplitAward `json:"split,omitempty" yaml:"split,omitempty"`
+	// Sensitivity is present only when a sensitivity sweep was requested.
+	Sensitivity *SensitivityReport `json:"sensitivity,omitempty" yaml:"sensitivity,omitempty"`
+}
+
+// PriceOptions tunes how a comparison is priced. The zero value prices exactly
+// as Compare does.
+type PriceOptions struct {
+	// Split also derives the multi-supplier split award.
+	Split bool
+	// FreightScale multiplies every quote's freight amount, exactly. A nil
+	// scale leaves freight as declared.
+	FreightScale *money.Amount
+	// Sensitivity, when set, adds the FX and freight sensitivity report.
+	Sensitivity *SensitivityOptions
 }
 
 // Compare computes and ranks the landed cost of every quote.
@@ -154,22 +168,36 @@ type Result struct {
 // rank (Rank 0), and is listed after the ranked quotes; it is never selected
 // as the winner.
 func Compare(rfq *model.RFQ, quotes []model.Quote, rt *rates.Table) (*Result, error) {
-	res, _, err := compare(rfq, quotes, rt)
+	res, _, err := compare(rfq, quotes, rt, PriceOptions{})
 	return res, err
 }
 
 // CompareWithSplit computes the same ranking as Compare and additionally
 // derives the optimal multi-supplier split award.
 func CompareWithSplit(rfq *model.RFQ, quotes []model.Quote, rt *rates.Table) (*Result, error) {
-	res, computed, err := compare(rfq, quotes, rt)
+	return CompareWithOptions(rfq, quotes, rt, PriceOptions{Split: true})
+}
+
+// CompareWithOptions computes the comparison under the given pricing options.
+func CompareWithOptions(rfq *model.RFQ, quotes []model.Quote, rt *rates.Table, opts PriceOptions) (*Result, error) {
+	res, computed, err := compare(rfq, quotes, rt, opts)
 	if err != nil {
 		return nil, err
 	}
-	res.Split = computeSplit(computed, res)
+	if opts.Split {
+		res.Split = computeSplit(computed, res)
+	}
+	if opts.Sensitivity != nil {
+		rep, err := computeSensitivity(rfq, quotes, rt, res, *opts.Sensitivity)
+		if err != nil {
+			return nil, err
+		}
+		res.Sensitivity = rep
+	}
 	return res, nil
 }
 
-func compare(rfq *model.RFQ, quotes []model.Quote, rt *rates.Table) (*Result, []computedQuote, error) {
+func compare(rfq *model.RFQ, quotes []model.Quote, rt *rates.Table, opts PriceOptions) (*Result, []computedQuote, error) {
 	base := rates.Normalize(rfq.BaseCurrency)
 	if !rt.Has(base) {
 		return nil, nil, errNoRate(base)
@@ -184,7 +212,7 @@ func compare(rfq *model.RFQ, quotes []model.Quote, rt *rates.Table) (*Result, []
 
 	computed := make([]computedQuote, 0, len(quotes))
 	for _, q := range quotes {
-		cq, err := computeQuote(rfq, q, base, rt)
+		cq, err := computeQuote(rfq, q, base, rt, opts)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -243,7 +271,7 @@ type computedQuote struct {
 	hasFixedInsurance  bool
 }
 
-func computeQuote(rfq *model.RFQ, q model.Quote, base string, rt *rates.Table) (computedQuote, error) {
+func computeQuote(rfq *model.RFQ, q model.Quote, base string, rt *rates.Table, opts PriceOptions) (computedQuote, error) {
 	quoteCcy := rates.Normalize(q.Currency)
 	if !rt.Has(quoteCcy) {
 		return computedQuote{}, errNoRate(quoteCcy)
@@ -279,6 +307,9 @@ func computeQuote(rfq *model.RFQ, q model.Quote, base string, rt *rates.Table) (
 	freight, err := money.Parse(q.Freight)
 	if err != nil {
 		return computedQuote{}, fmt.Errorf("%s freight: %w", q.Supplier, err)
+	}
+	if opts.FreightScale != nil {
+		freight = freight.Mul(*opts.FreightScale)
 	}
 	qr.Freight = freight
 

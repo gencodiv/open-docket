@@ -60,6 +60,28 @@ func (t *Table) Has(currency string) bool {
 	return ok
 }
 
+// Shock returns a copy of t in which every currency except `fixed` is revalued
+// by pct percent, exactly.
+//
+// The rate of `fixed` is held, so a shock models the rest of the world moving
+// against that currency rather than that currency moving against the world.
+// Shocking a currency by pct therefore scales every amount denominated in it by
+// (1 + pct/100) when it is converted into `fixed`, and leaves amounts already in
+// `fixed` untouched.
+func (t *Table) Shock(fixed string, pct money.Amount) *Table {
+	keep := Normalize(fixed)
+	factor := money.New(100).Add(pct).Div(money.New(100))
+	out := &Table{Date: t.Date, Rates: make(map[string]money.Amount, len(t.Rates))}
+	for c, v := range t.Rates {
+		if Normalize(c) == keep {
+			out.Rates[c] = v
+			continue
+		}
+		out.Rates[c] = v.Mul(factor)
+	}
+	return out
+}
+
 // Convert converts amount from currency `from` to currency `to`.
 func (t *Table) Convert(a money.Amount, from, to string) (money.Amount, error) {
 	from = Normalize(from)

@@ -1,0 +1,41 @@
+# Synthetic supplier quotes for the garment-BOM worked example. All data is
+# fabricated. The RFQ is generated from bom.yaml with `bom-to-rfq`:
+#   FABRIC-FLEECE-320 623 kg, LABEL-WOVEN 800 pcs, RIB-CUFF 378 m, ZIPPER 510 pcs.
+#
+# Hand-checked totals at 1 EUR = 1.08 USD:
+#   EuroFabric: goods 623x4.00 + 800x0.10 + 378x1.50 + 510x0.60
+#             = 2492 + 80 + 567 + 306 = 3445.00 EUR; + freight 155 = 3600.00 EUR
+#             = 3888.00 USD.
+#   USATrim:    goods 623x4.50 + 800x0.12 + 378x1.25 + 510x0.80
+#             = 2803.50 + 96 + 472.50 + 408 = 3780.00 USD; freight 0.
+#   USATrim wins by 108.00 USD. EuroFabric ties it when EUR falls to
+#   3780 / 3600 = 1.05 USD (a 35/36 multiplier, -2.7778%): the FX break-even.
+quotes:
+  - supplier: "EuroFabric"
+    currency: EUR
+    freight: "155"
+    incoterm: FOB
+    valid_days: 30
+    items:
+      - sku: FABRIC-FLEECE-320
+        unit_price: "4.00"
+      - sku: LABEL-WOVEN
+        unit_price: "0.10"
+      - sku: RIB-CUFF
+        unit_price: "1.50"
+      - sku: ZIPPER
+        unit_price: "0.60"
+  - supplier: "USATrim"
+    currency: USD
+    freight: "0"
+    incoterm: DDP
+    valid_days: 30
+    items:
+      - sku: FABRIC-FLEECE-320
+        unit_price: "4.50"
+      - sku: LABEL-WOVEN
+        unit_price: "0.12"
+      - sku: RIB-CUFF
+        unit_price: "1.25"
+      - sku: ZIPPER
+        unit_price: "0.80"
